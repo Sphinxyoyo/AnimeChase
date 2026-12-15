@@ -1,0 +1,12 @@
+{
+  "name": "anime-chase",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Anime themed chase quiz show for a host, contestants, a chaser and an audience screen",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
