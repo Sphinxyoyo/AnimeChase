@@ -452,6 +452,16 @@ input.al.busy{border-color:var(--gold)}
 .alpanel{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px}
 .alrow{display:grid;grid-template-columns:minmax(6em,10em) minmax(6em,10em) minmax(0,1fr) auto;gap:8px;align-items:center}
 @media (max-width:760px){.alrow{grid-template-columns:1fr 1fr}}
+
+/* ---------- personal links ---------- */
+.irow{display:grid;grid-template-columns:minmax(8em,12em) auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.irow .ibody{display:flex;gap:8px;align-items:center;min-width:0}
+.irow .ibody input{flex:1;min-width:0}
+.irow .ibtns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ichip{font-size:12px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);white-space:nowrap;opacity:.8}
+.ichip.wait{border-color:var(--gold);color:var(--gold);opacity:1}
+.ichip.on{border-color:var(--good);color:var(--good);opacity:1}
+@media (max-width:800px){.irow{grid-template-columns:1fr auto}.irow .ibody,.irow .ibtns{grid-column:1/-1;justify-content:flex-start}}
 </style>
 </head><body><div id="app"></div>
 <script>
@@ -459,7 +469,7 @@ input.al.busy{border-color:var(--gold)}
 'use strict';
 var HOME=6, L='ABC';
 var S=null, role=null, link=null, me=-1, armReset=false, token=null, cid=null, es=null, online=false, info=null, dead='', authErr='';
-var TK='anime-chase-host-token', queue=Promise.resolve();
+var TK='anime-chase-host-token', KK='anime-chase-key', queue=Promise.resolve(), claimT='', viaKey=false, armInv='';
 var app=document.getElementById('app');
 
 /* ---------- helpers ---------- */
@@ -815,11 +825,9 @@ function hostView(){
 }
 /* ---------- join, login and host extras ---------- */
 function menuView(){
-  var names=(info&&info.players)||['Player 1','Player 2','Player 3','Player 4'];
-  var cs=names.map(function(n,i){return '<a class="role p" href="#c'+(i+1)+'"><b>'+esc(n)+'</b><small>Contestant '+(i+1)+'</small></a>'}).join('');
   return '<main class="menu"><div><div class="logo">アニメ・チェイス</div><h1 class="hero-t">ANIME<br>CHASE</h1></div>'+
-  '<p class="sub">Pick who you are. Contestants see the player screen on their turn and the audience view the rest of the time, where they can predict answers.</p>'+
-  '<div class="roles">'+cs+'<a class="role c" href="#chaser"><b>Chaser</b><small>Chaser screen</small></a><a class="role a" href="#watch"><b>Watch &amp; predict</b><small>Follow along and guess answers</small></a><a class="role a" href="#audience"><b>Audience</b><small>Broadcast view to record</small></a><a class="role h" href="#host"><b>Host</b><small>Password required</small></a></div></main>';
+  '<p class="sub">Contestants and the chaser: open the personal link the host sent you. It works once, on one device.</p>'+
+  '<div class="roles"><a class="role a" href="#watch"><b>Watch &amp; predict</b><small>Follow along and guess answers</small></a><a class="role a" href="#audience"><b>Audience</b><small>Broadcast view to record</small></a><a class="role h" href="#host"><b>Host</b><small>Password required</small></a></div></main>';
 }
 function loginView(){
   return '<main class="menu"><div><div class="logo">HOST</div><h1 class="hero-t" style="font-size:clamp(40px,8vw,84px)">LOG IN</h1></div>'+
@@ -832,11 +840,24 @@ function onlineChip(){
   return '<span class="status">Contestants '+cs+'/'+S.players.length+' · Chaser '+(o.chaser?'on':'off')+' · Audience '+o.audience+' · Spectators '+(o.spectator||0)+'</span>';
 }
 function linksPanel(){
-  var base=location.origin+location.pathname;
-  var items=S.players.map(function(p,i){return [p.n,base+'#c'+(i+1)]}).concat([['Chaser',base+'#chaser'],['Spectators (watch and predict)',base+'#watch'],['Audience (record this one)',base+'#audience']]);
-  return '<section class="panel"><h2>Links to send</h2><div class="hint">Everyone opens their own link on their own device. Contestants see the player screen on their turn and the audience view the rest of the time.</div>'+
-  items.map(function(it,k){return '<div class="lrow"><b>'+esc(it[0])+'</b><input readonly value="'+esc(it[1])+'" id="lk'+k+'" aria-label="Link for '+esc(it[0])+'"><button class="btn" data-a="copy" data-v="lk'+k+'">Copy</button></div>'}).join('')+'</section>';
+  var base=location.origin+location.pathname, inv=S.inv||{};
+  var who=S.players.map(function(p,i){return ['c'+i,p.n]}).concat([['chaser',S.chaser+' (chaser)'],['host','Second host device']]);
+  var rows=who.map(function(w){
+    var r=w[0],x=inv[r]||{state:'none'},st,body='',btns='';
+    if(x.state==='used'){st='<span class="ichip '+(x.on?'on':'')+'">'+(x.on?'In use · online':'In use · offline')+'</span>';body='<span class="hint">Opened '+esc(clockOf(x.used))+'. Only that device has access.</span>'}
+    else if(x.state==='waiting'){st='<span class="ichip wait">Not opened yet</span>';body='<input readonly value="'+esc(base+'#j='+x.t)+'" id="inv-'+r+'" aria-label="Personal link for '+esc(w[1])+'"><button class="btn" data-a="copy" data-v="inv-'+r+'">Copy</button>'}
+    else{st='<span class="ichip">No link</span>';body='<span class="hint">'+(r==='host'?'Only needed to run the console from a second device.':'Make a link and send it to this person only.')+'</span>'}
+    if(armInv===r)btns='<button class="btn bad" data-a="invite" data-v="'+r+'">Cut off and make new link</button><button class="btn" data-a="uninvite" data-v="'+r+'">Cut off only</button><button class="btn" data-a="invCancel">Cancel</button>';
+    else if(x.state==='used')btns='<button class="btn" data-a="invArm" data-v="'+r+'">New link\u2026</button>';
+    else btns='<button class="btn" data-a="invite" data-v="'+r+'">'+(x.state==='waiting'?'Replace link':'Make link')+'</button>'+(x.state==='waiting'?'<button class="btn" data-a="uninvite" data-v="'+r+'">Cancel link</button>':'');
+    return '<div class="irow" data-r="'+r+'"><b>'+esc(w[1])+'</b>'+st+'<div class="ibody">'+body+'</div><div class="ibtns">'+btns+'</div></div>';
+  }).join('');
+  var open=[['Spectators (watch and predict)',base+'#watch'],['Audience (record this one)',base+'#audience']];
+  return '<section class="panel"><h2>Links to send</h2><div class="hint">Each contestant and the chaser gets a personal link that works once: the first device to open it keeps access and the link stops working, so nobody can switch to someone else\'s screen. If someone changes device, make them a new link (the old device is cut off).</div>'+rows+
+  '<h3 style="margin-top:14px">OPEN TO EVERYONE</h3>'+
+  open.map(function(it,k){return '<div class="lrow"><b>'+esc(it[0])+'</b><input readonly value="'+esc(it[1])+'" id="lk'+k+'" aria-label="Link for '+esc(it[0])+'"><button class="btn" data-a="copy" data-v="lk'+k+'">Copy</button></div>'}).join('')+'</section>';
 }
+function clockOf(ms){if(!ms)return '';var d=new Date(ms);return 'at '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
 
 function picCell(key,hash,name){
   return '<div class="piccell"><label class="pic" title="Choose a picture for '+esc(name)+'">'+(hash?pic(hash,key):'<span>+</span>')+'<input type="file" accept="image/*" data-pic="'+key+'" aria-label="Picture for '+esc(name)+'"></label>'+
@@ -1214,16 +1235,45 @@ function updateConn(){
   else if(!show&&el)el.remove();
 }
 function readLink(){
-  var h=(location.hash||'').slice(1).toLowerCase();link=null;me=-1;
-  if(h==='host'||h==='player'||h==='chaser'||h==='audience'||h==='watch')link=h;
-  else{var m=/^c([1-9])$/.exec(h);if(m){link='contestant';me=+m[1]-1}}
+  var raw=(location.hash||'').slice(1),h=raw.toLowerCase();link=null;me=-1;claimT='';viaKey=false;
+  if(h==='host'||h==='audience'||h==='watch')link=h;
+  else if(h.indexOf('j=')===0){link='claim';claimT=raw.slice(2)}
+  else if(h==='me')link='me';
+  else if(h==='player'||h==='chaser'||/^c[1-9]$/.test(h))link='old';
+}
+/* the key lives in this tab (so one browser can hold several seats in different tabs) and in the browser (so a reopened tab gets back in) */
+function getKey(){var k='';try{k=sessionStorage.getItem(KK)||''}catch(e){}if(!k){try{k=localStorage.getItem(KK)||''}catch(e){}}return k}
+function setKey(k){var old=getKey();try{if(k)sessionStorage.setItem(KK,k);else sessionStorage.removeItem(KK)}catch(e){}try{if(k)localStorage.setItem(KK,k);else if(localStorage.getItem(KK)===old)localStorage.removeItem(KK)}catch(e){}}
+function stop(msg){closeEs();S=null;role=null;dead=msg;render()}
+function claim(){
+  fetch('/api/claim',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:claimT})})
+  .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})})
+  .then(function(x){
+    if(x.ok&&x.j.key){setKey(x.j.key);history.replaceState(null,'',location.pathname+location.search+'#me');init()}
+    else stop(x.j.error||'This link does not work.');
+  }).catch(function(){stop('Could not reach the server. Refresh to try again.')});
+}
+function resume(){
+  var k=getKey();
+  if(!k){stop('This device has no personal link. Open the link the host sent you, or ask the host for a new one.');return}
+  fetch('/api/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:k})})
+  .then(function(r){return r.json().then(function(j){return {ok:r.ok,st:r.status,j:j}})})
+  .then(function(x){
+    if(!x.ok){if(x.st===403)setKey('');stop(x.j.error||'No access.');return}
+    viaKey=true;
+    if(x.j.role==='host'){link='host';token=x.j.token;try{sessionStorage.setItem(TK,token)}catch(e){}}
+    else if(x.j.role==='chaser')link='chaser';
+    else{link='contestant';me=x.j.idx}
+    connect();render();
+  }).catch(function(){stop('Could not reach the server. Refresh to try again.')});
 }
 function closeEs(){if(es){es.close();es=null}}
 function connect(){
   closeEs();dead='';
-  var q='role='+(link==='watch'?'spectator&sid='+getSid():encodeURIComponent(link))+(me>=0?'&c='+me:'')+(link==='host'?'&token='+encodeURIComponent(token):'');
+  var q=link==='watch'?'role=spectator&sid='+getSid():link==='audience'?'role=audience':link==='host'?'role=host&token='+encodeURIComponent(token):'role=key&key='+encodeURIComponent(getKey());
   es=new EventSource('/api/events?'+q);
   es.addEventListener('hello',function(e){try{cid=JSON.parse(e.data).cid}catch(x){}});
+  es.addEventListener('revoked',function(){if(link==='host'){token=null;try{sessionStorage.removeItem(TK)}catch(x){}}if(viaKey)setKey('');viaKey=false;link='msg';stop('The host made a new link for this seat or removed it, so this device no longer has access. Ask the host for a new link.')});
   es.addEventListener('state',function(e){var m;try{m=JSON.parse(e.data)}catch(x){return}var old=S;S=m.s;role=m.view;online=true;render();sfxState(old,S)});
   es.addEventListener('tick',function(e){var m;try{m=JSON.parse(e.data)}catch(x){return}if(!S)return;if(m.p==='board'){if(S.board&&S.board.cd){S.board.cd.left=m.left;setCd(m.left);sfxTick('cd',m.left)}return}if(S[m.p]){S[m.p].left=m.left;setTimers(m.left);sfxTick('clock',m.left)}});
   es.onopen=function(){online=true;updateConn()};
@@ -1231,7 +1281,8 @@ function connect(){
     online=false;
     if(es&&es.readyState===2){
       closeEs();
-      if(link==='host'){token=null;try{sessionStorage.removeItem(TK)}catch(x){}authErr='Please log in again.';S=null;render()}
+      if(link==='host'){token=null;try{sessionStorage.removeItem(TK)}catch(x){}if(viaKey){history.replaceState(null,'',location.pathname+location.search+'#me');init();return}authErr='Please log in again.';S=null;render()}
+      else if(viaKey){init()}
       else{dead='Could not connect. Check the link and refresh the page.';render()}
     }
     updateConn();
@@ -1240,6 +1291,9 @@ function connect(){
 function init(){
   readLink();loadSnd();closeEs();S=null;role=null;online=false;
   try{token=sessionStorage.getItem(TK)}catch(e){token=null}
+  if(link==='claim'){claim();render();return}
+  if(link==='me'){resume();render();return}
+  if(link==='old'){dead='Contestant and chaser screens now use personal links. Open the link the host sent you, or ask the host for one.';render();return}
   if(link==='host'&&!token){render();return}
   if(link){connect()}
   else{fetch('/api/info').then(function(r){return r.json()}).then(function(j){info=j;if(!link)render()}).catch(function(){})}
@@ -1251,7 +1305,7 @@ function act(a,d,quiet){
   queue=queue.then(function(){
     return fetch('/api/act',{method:'POST',headers:{'content-type':'application/json','x-token':token||'','x-cid':cid||'','x-quiet':quiet?'1':'0'},body:JSON.stringify({a:a,d:d||{}})})
     .then(function(r){
-      if(r.status===401){token=null;try{sessionStorage.removeItem(TK)}catch(x){}closeEs();S=null;authErr='Session expired. Log in again.';render();return null}
+      if(r.status===401){token=null;try{sessionStorage.removeItem(TK)}catch(x){}closeEs();S=null;if(viaKey){history.replaceState(null,'',location.pathname+location.search+'#me');init();return null}authErr='Session expired. Log in again.';render();return null}
       return r.json();
     })
     .then(function(j){if(j&&quiet&&j.state)S=j.state})
@@ -1284,6 +1338,9 @@ app.addEventListener('click',function(e){
   if(role==='host'){
     if(a==='qAdd'){var ta=document.getElementById(el.dataset.ta);act('qAdd',{k:el.dataset.k,g:el.dataset.g,text:ta?ta.value:''});drafts[el.dataset.ta.slice(3)]='';return}
     if(a==='reset1'){armReset=true;render();return}
+    if(a==='invArm'){armInv=el.dataset.v;render();return}
+    if(a==='invCancel'){armInv='';render();return}
+    if(a==='invite'||a==='uninvite')armInv='';
     if(a==='reset2'){if(armReset){armReset=false;act('reset',{})}return}
     act(a,Object.assign({},el.dataset));
   }else if(a==='fcall'){callName(+el.dataset.i)}else if(a==='buzz'){play('blip');buzz()}else if(a==='answer'){sendPick(+el.dataset.v)}else if(a==='vote'){play('blip');sendVote(+el.dataset.v)}

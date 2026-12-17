@@ -886,7 +886,7 @@ function mk() {
     cfg: { cur: '$', cashSecs: 60, perCorrect: 500, finalSecs: 120, answerSecs: 5, topic: DEFAULT_TOPIC, showClock: false },
     chaser: 'The Chaser',
     players: [1, 2, 3, 4].map(i => ({ n: 'Player ' + i, cb: 0, m: 0, played: false, out: false, genre: '' })),
-    sel: 0, ptr: { cash: 0, board: 0, final: 0 }, imgs: {}, q: { cash: [], board: [], final: [] }, rq: { cash: [], board: [], final: [], sig: {}, turn: {} }, al: { p0: alBlank(), p1: alBlank(), p2: alBlank(), p3: alBlank(), chaser: alBlank() }, gq: {}, gtext: {}, seen: [], pscore: {}, gen: { err: '', warn: '' }
+    sel: 0, ptr: { cash: 0, board: 0, final: 0 }, imgs: {}, inv: invNormal(), q: { cash: [], board: [], final: [] }, rq: { cash: [], board: [], final: [], sig: {}, turn: {} }, al: { p0: alBlank(), p1: alBlank(), p2: alBlank(), p3: alBlank(), chaser: alBlank() }, gq: {}, gtext: {}, seen: [], pscore: {}, gen: { err: '', warn: '' }
   };
   s.cash = { left: 60, running: false, money: 0, qi: 0, rev: null, done: false };
   s.board = mkBoardFor(s, 0);
@@ -906,6 +906,7 @@ function loadState() {
       if (s.cfg.showClock == null) s.cfg.showClock = false;
       s.players.forEach(p => { p.genre = ''; });
       s.gq = {}; s.gtext = {};
+      s.inv = invNormal(s.inv);
       s.al = s.al || {}; for (const k of AL_SLOTS) { s.al[k] = Object.assign(alBlank(), s.al[k] || {}); if (s.al[k].status === 'loading') s.al[k].status = s.al[k].media.length ? 'ok' : ''; }
       s.rq = s.rq && s.rq.sig ? s.rq : { cash: [], board: [], final: [], sig: {}, turn: {} };
       if (!Array.isArray(s.seen)) s.seen = [];
@@ -917,6 +918,15 @@ function loadState() {
     }
   } catch (e) { /* no saved game */ }
   return null;
+}
+const INV_ROLES = ['c0', 'c1', 'c2', 'c3', 'chaser', 'host'];
+function invNormal(v) {
+  const o = {};
+  for (const r of INV_ROLES) {
+    const x = (v && v[r]) || {};
+    o[r] = { t: typeof x.t === 'string' ? x.t : '', k: typeof x.k === 'string' ? x.k : '', made: Number(x.made) || 0, used: Number(x.used) || 0 };
+  }
+  return o;
 }
 let S = loadState() || mk();
 rebuildSeen();
@@ -1024,7 +1034,9 @@ function act(a, d) {
     case 'photoClear': { const k = String(d.v); if (!IMG_KEYS.includes(k) || !S.imgs[k]) return false; delete S.imgs[k]; return true; }
     case 'revOffer': if (v !== 'hi' && v !== 'lo') return false; b.show[v] = !b.show[v]; return true;
     case 'negOffer': if (v !== 'hi' && v !== 'lo') return false; b.offer[v] = -b.offer[v]; if (b.start === v) b.amt = b.offer[v]; return true;
-    case 'reset': { const n = mk(); n.v = S.v; n.q = S.q; n.seen = S.seen; n.cfg.topic = S.cfg.topic; n.al = S.al; S = n; rebuildSeen(); refillAll(); return true; }
+    case 'invite': return makeInvite(String(d.v));
+    case 'uninvite': return dropInvite(String(d.v));
+    case 'reset': { const n = mk(); n.v = S.v; n.q = S.q; n.seen = S.seen; n.cfg.topic = S.cfg.topic; n.al = S.al; n.inv = S.inv; S = n; rebuildSeen(); refillAll(); return true; }
     case 'qSkip': return skipQ(String(d.k));
     case 'qEdit': return editQ(d);
     case 'qDel': return delQ(String(d.k), String(d.v));
@@ -1127,6 +1139,47 @@ function act(a, d) {
 /* ---------- clients and what each may see ---------- */
 const clients = new Map();
 const tokens = new Set();
+/* ---------- personal one-time links ----------
+   The host makes a link for a contestant, the chaser or a second host device. The first device to open it
+   gets a private key (kept in that browser) and the link stops working. Making a new link for the same
+   person cuts off the old device. Only hashes of keys are stored. */
+const sha = x => crypto.createHash('sha256').update(String(x)).digest('hex');
+function sameHex(a, b) { if (!a || !b || a.length !== b.length) return false; return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b)); }
+const hostTokRole = new Map(); /* host token -> invite it came from */
+function kick(r) {
+  for (const cl of [...clients.values()]) if (cl.inv === r) { sse(cl, 'revoked', {}); try { cl.res.end(); } catch (e) { } clients.delete(cl.id); }
+  for (const [t, rr] of [...hostTokRole]) if (rr === r) { tokens.delete(t); hostTokRole.delete(t); }
+}
+function makeInvite(r) {
+  if (!INV_ROLES.includes(r)) return false;
+  kick(r);
+  S.inv[r] = { t: crypto.randomBytes(18).toString('base64url'), k: '', made: Date.now(), used: 0 };
+  return true;
+}
+function dropInvite(r) {
+  if (!INV_ROLES.includes(r)) return false;
+  kick(r);
+  S.inv[r] = { t: '', k: '', made: 0, used: 0 };
+  return true;
+}
+function invByKey(key) {
+  if (typeof key !== 'string' || key.length < 20 || key.length > 80) return null;
+  const h = sha(key);
+  for (const r of INV_ROLES) if (sameHex(S.inv[r].k, h)) return r;
+  return null;
+}
+function invTarget(r) {
+  if (r === 'host') return { role: 'host', idx: -1 };
+  if (r === 'chaser') return { role: 'chaser', idx: -1 };
+  return { role: 'contestant', idx: Number(r.slice(1)) };
+}
+function invInfo() {
+  const on = {};
+  for (const cl of clients.values()) if (cl.inv) on[cl.inv] = true;
+  const o = {};
+  for (const r of INV_ROLES) { const x = S.inv[r]; o[r] = { state: x.k ? 'used' : x.t ? 'waiting' : 'none', t: x.k ? '' : x.t, used: x.used, on: !!on[r] }; }
+  return o;
+}
 let nextId = 1;
 
 function viewOf(cl) {
@@ -1176,6 +1229,7 @@ function stateFor(cl) {
     out.queue = { cash: S.q.cash.slice(0, 8), board: S.q.board.slice(0, 8), final: S.q.final.slice(0, 8) };
     out.gen = { ai: GEN_ON, provider: GEN_LABEL, working: Object.values(genBusy).some(Boolean), err: S.gen.err, warn: S.gen.warn, bankLeft: bankLeft() };
     out.online = onlineInfo();
+    out.inv = invInfo();
     out.cash = S.cash;
     out.board = Object.assign({}, b, { lock: boardLock(b), to: { p: b.pick.p === -1, c: b.pick.c === -1 }, votes: { n: Object.keys(b.votes).length, tally: tally(b) } });
     out.final = f;
@@ -1312,6 +1366,34 @@ function doAct(req, res, body) {
   }
   json(res, 200, out);
 }
+const claimFails = new Map();
+function tooMany(req) {
+  const key = clientIp(req), now = Date.now(), f = claimFails.get(key) || { n: 0, t: now };
+  if (now - f.t > 60000) { f.n = 0; f.t = now; }
+  claimFails.set(key, f);
+  return f;
+}
+function doClaim(req, res, body) {
+  const f = tooMany(req);
+  if (f.n >= 20) return json(res, 429, { error: 'Too many tries. Wait a minute.' });
+  const t = String(body.t || '');
+  let r = null;
+  if (/^[A-Za-z0-9_-]{16,40}$/.test(t)) for (const x of INV_ROLES) if (S.inv[x].t && sameHex(sha(S.inv[x].t), sha(t))) r = x;
+  if (!r) { f.n++; return json(res, 410, { error: 'This link has already been used or was replaced. Ask the host for a new one.' }); }
+  const key = crypto.randomBytes(24).toString('base64url');
+  S.inv[r] = { t: '', k: sha(key), made: S.inv[r].made, used: Date.now() };
+  commit();
+  json(res, 200, { key });
+}
+function doSession(req, res, body) {
+  const f = tooMany(req);
+  if (f.n >= 20) return json(res, 429, { error: 'Too many tries. Wait a minute.' });
+  const r = invByKey(body.key);
+  if (!r) { f.n++; return json(res, 403, { error: 'This device no longer has access. Ask the host for a new link.' }); }
+  const tg = invTarget(r), out = { role: tg.role, idx: tg.idx };
+  if (tg.role === 'host') { const tok = crypto.randomBytes(24).toString('hex'); tokens.add(tok); hostTokRole.set(tok, r); out.token = tok; }
+  json(res, 200, out);
+}
 const lastVote = new Map();
 function doVote(req, res, body) {
   const cl = clients.get(String(body.cid || ''));
@@ -1350,13 +1432,14 @@ function doCall(req, res, body) {
   json(res, 200, { ok: true, changed });
 }
 function events(req, res, u) {
-  const role = u.searchParams.get('role');
-  if (!['host', 'player', 'chaser', 'audience', 'contestant', 'spectator'].includes(role)) { res.writeHead(400, SECURITY); return res.end(); }
-  if (role === 'host' && !tokens.has(u.searchParams.get('token') || '')) { res.writeHead(401, SECURITY); return res.end(); }
-  let idx = -1;
-  if (role === 'contestant') {
-    idx = parseInt(u.searchParams.get('c'), 10);
-    if (!pi(idx)) { res.writeHead(404, SECURITY); return res.end(); }
+  let role = u.searchParams.get('role');
+  if (!['host', 'audience', 'spectator', 'key'].includes(role)) { res.writeHead(403, SECURITY); return res.end(); }
+  let idx = -1, inv = '', htok = '';
+  if (role === 'host') { htok = u.searchParams.get('token') || ''; if (!tokens.has(htok)) { res.writeHead(401, SECURITY); return res.end(); } inv = hostTokRole.get(htok) || ''; }
+  if (role === 'key') {
+    const r = invByKey(u.searchParams.get('key') || '');
+    if (!r || r === 'host') { res.writeHead(403, SECURITY); return res.end(); }
+    const tg = invTarget(r); role = tg.role; idx = tg.idx; inv = r;
   }
   const sid = String(u.searchParams.get('sid') || '');
   if (role === 'spectator' && !/^[a-z0-9]{8,32}$/.test(sid)) { res.writeHead(400, SECURITY); return res.end(); }
@@ -1366,7 +1449,7 @@ function events(req, res, u) {
     connection: 'keep-alive', 'x-accel-buffering': 'no'
   }, SECURITY));
   res.write('retry: 2000\n\n');
-  const cl = { id: (nextId++) + crypto.randomBytes(4).toString('hex'), res, role, idx, sid };
+  const cl = { id: (nextId++) + crypto.randomBytes(4).toString('hex'), res, role, idx, sid, inv };
   clients.set(cl.id, cl);
   sse(cl, 'hello', { cid: cl.id });
   pushState(cl);
@@ -1401,6 +1484,8 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && p === '/api/info') return json(res, 200, { players: S.players.map(x => x.n), chaser: S.chaser });
   if (req.method === 'GET' && p === '/api/events') return events(req, res, u);
   if (req.method === 'POST' && p === '/api/login') return readBody(req, res, body => login(req, res, body));
+  if (req.method === 'POST' && p === '/api/claim') return readBody(req, res, body => doClaim(req, res, body));
+  if (req.method === 'POST' && p === '/api/session') return readBody(req, res, body => doSession(req, res, body));
   if (req.method === 'POST' && p === '/api/act') return readBody(req, res, body => doAct(req, res, body));
   if (req.method === 'POST' && p === '/api/vote') return readBody(req, res, body => doVote(req, res, body));
   if (req.method === 'POST' && p === '/api/pick') return readBody(req, res, body => doPick(req, res, body));
