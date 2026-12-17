@@ -746,9 +746,9 @@ const AL_TEMPLATES = [
   { w: 1, f: m => m.cr && { q: 'Who created the original work behind ' + m.t + '?', a: m.cr, w: wrongs('creator', m.cr, [m.dir]) } },
   { w: 3, f: (m, kind) => { const c = m.ch.filter(x => x.va && x.role !== 'BACKGROUND'); if (!c.length) return null; const x = rnd(c); return { q: kind && kind !== 'board' ? 'Who voices ' + x.n + ' in Japanese?' : 'Who is the Japanese voice of ' + x.n + ' in ' + m.t + '?', a: x.va, w: wrongs('va', x.va, m.ch.map(y => y.va)) }; } },
   { w: 3, f: m => { const c = m.ch.filter(x => x.role === 'SUPPORTING'); if (!c.length) return null; const x = rnd(c); return { q: 'Which anime features the character ' + x.n + '?', a: m.t, w: wrongs('title', m.t) }; } },
-  { w: 2, f: m => { if (!m.ch.length) return null; const x = rnd(m.ch); return { q: 'Which of these characters appears in ' + m.t + '?', a: x.n, w: wrongs('character', x.n, m.ch.map(y => y.n)), boardOnly: true }; } },
+  { w: 2, boardOnly: true, f: m => { if (!m.ch.length) return null; const x = rnd(m.ch); return { q: 'Which of these characters appears in ' + m.t + '?', a: x.n, w: wrongs('character', x.n, m.ch.map(y => y.n)), boardOnly: true }; } },
   /* about the story: who is this character, from their description */
-  { w: 12, story: true, f: (m, kind) => {
+  { w: 12, wq: 2, story: true, f: (m, kind) => {
     const c = m.ch.filter(x => x.ds); if (!c.length) return null; const x = rnd(c);
     if (kind && kind !== 'board') {
       /* quick-fire: one short sentence */
@@ -766,8 +766,15 @@ const AL_TEMPLATES = [
     return { q: 'In ' + m.t + ', which character is this? "' + x.ds + '"', a: x.n, w: others.length >= 2 ? others.slice(0, 2) : wrongs('character', x.n, m.ch.map(y => y.n)) };
   } }
 ];
-const AL_WSUM = AL_TEMPLATES.reduce((t, x) => t + x.w, 0);
-function pickTemplate() { let r = Math.random() * AL_WSUM; for (const t of AL_TEMPLATES) { if ((r -= t.w) < 0) return t; } return AL_TEMPLATES[0]; }
+/* quick-fire rounds (cash builder, final chase) use "wq" where set: "Who is this" clues are rare there */
+const wOf = (t, kind) => (kind && kind !== 'board' && t.wq != null) ? t.wq : t.w;
+function pickTemplate(kind) {
+  const all = AL_TEMPLATES.filter(t => !(t.boardOnly && kind && kind !== 'board'));
+  const sum = all.reduce((x, t) => x + wOf(t, kind), 0);
+  let r = Math.random() * sum;
+  for (const t of all) { if ((r -= wOf(t, kind)) < 0) return t; }
+  return all[0];
+}
 /* ---------- variety: group seasons and movies of one series, and avoid repeating a series ---------- */
 function seriesKey(text) {
   let t = String(text || '').toLowerCase();
@@ -789,6 +796,7 @@ function seriesOf(a) {
 const RECENT_N = 5;
 let recentSeries = [];
 function isRecent(k) { return !!k && recentSeries.includes(k); }
+function recentWithin(k, n) { return !!k && recentSeries.slice(-n).includes(k); }
 function noteSeries(k) { if (!k) return; recentSeries.push(k); if (recentSeries.length > RECENT_N) recentSeries = recentSeries.slice(-RECENT_N); }
 /* which series a question is about, by the titles and character names on the lists */
 function seriesOfText(text) {
@@ -828,9 +836,10 @@ function alQuestion(slot, kind) {
   const pk = kind === 'board' ? 'board' : 'qa';
   /* 1: a story question the generator wrote for this list (most of a round when a generator is set up) */
   const pool = (a.story && a.story[pk]) || [];
-  if (pool.length && Math.random() < 0.8) {
+  if (pool.length && Math.random() < 0.9) {
     for (let i = pool.length - 1; i >= 0; i--) if (seenSet.has(qKey(pool[i].q)) || (pk === 'qa' && !keepQA(pool[i]))) pool.splice(i, 1);
-    let idx = pool.findIndex(it => !isRecent(it.fk));
+    let idx = pool.findIndex(it => !recentWithin(it.fk, RECENT_N));
+    if (idx < 0) idx = pool.findIndex(it => !recentWithin(it.fk, 3));   /* nothing else left: allow a series from 4 or more questions ago */
     if (idx < 0 && pool.length && !(a.media.length && seriesOf(a).size > RECENT_N)) idx = 0;  /* a list with very few series can repeat */
     if (idx >= 0) {
       const it = pool.splice(idx, 1)[0];
@@ -851,7 +860,7 @@ function alQuestion(slot, kind) {
   }
   /* 3: from the list data: who-is-this character clues, voice actors, studios and so on */
   for (let tries = 0; tries < 80; tries++) {
-    const m = pickMedia(a), x = pickTemplate().f(m, kind);
+    const m = pickMedia(a), x = pickTemplate(kind).f(m, kind);
     if (!x || !x.a || (x.boardOnly && kind !== 'board')) continue;
     if (kind === 'board' && (!x.w || x.w.length < 2)) continue;
     if (kind !== 'board' && !shortQ(x.q)) continue;
@@ -866,19 +875,46 @@ function alQuestion(slot, kind) {
 }
 
 /* ---------- story questions written by the generator, per list ---------- */
-const STORY_LOW = { qa: 12, board: 8 }, STORY_N = { qa: 20, board: 12 };
-const storyBusy = {};
-let storyChain = Promise.resolve();
+const STORY_LOW = { qa: 20, board: 8 }, STORY_N = { qa: 20, board: 12 };
+/* batches wait in a line; the people playing the current round go first, and quick-fire before head-to-head in quick-fire rounds */
+const storyWant = new Set(), storyFlying = new Set();
+let storyRunning = 0;
+const STORY_WORKERS = 2;  /* two batches at once, so the current player never waits behind someone else's batch */
 function storySoon(slot) {
   if (!GEN_ON || !alReady(slot)) return;
   const a = S.al[slot];
   a.story = a.story || { qa: [], board: [] };
-  for (const pk of ['qa', 'board']) {
-    const key = slot + '|' + pk;
-    if (storyBusy[key] || a.story[pk].length >= STORY_LOW[pk]) continue;
-    storyBusy[key] = true;
-    storyChain = storyChain.then(() => writeStory(slot, pk)).catch(() => { }).then(() => { storyBusy[key] = false; });
-  }
+  for (const pk of ['qa', 'board']) if (a.story[pk].length < STORY_LOW[pk]) storyWant.add(slot + '|' + pk);
+  storyRun();
+}
+function storyPriority(key) {
+  const [slot, pk] = key.split('|');
+  const active = KINDS.some(k => S.phase === k && roundSources(k).includes(slot));
+  const kindNow = S.phase === 'board' ? 'board' : (S.phase === 'cash' || S.phase === 'final') ? 'qa' : '';
+  const a = S.al[slot], have = a && a.story ? a.story[pk].length : 0;
+  return (active ? 100 : 0) + (pk === kindNow ? 50 : 0) + (pk === 'qa' ? 5 : 0) - have;
+}
+const storyReady = () => [...storyWant].filter(k => !storyFlying.has(k));
+function storyRun() { while (storyRunning < STORY_WORKERS && storyReady().length) { storyRunning++; storyWorker(); } }
+async function storyWorker() {
+  try {
+    while (storyReady().length) {
+      const key = storyReady().sort((x, y) => storyPriority(y) - storyPriority(x))[0];
+      storyWant.delete(key); storyFlying.add(key);
+      try {
+      const [slot, pk] = key.split('|');
+      const a = S.al[slot];
+      if (!alReady(slot) || !a.story || a.story[pk].length >= STORY_LOW[pk]) continue;
+      if (Date.now() < genBackoff) { await new Promise(r => setTimeout(r, Math.min(65000, genBackoff - Date.now() + 50))); }
+      const before = a.story[pk].length;
+      await writeStory(slot, pk).catch(() => { });
+      const now = S.al[slot];
+      if (!alReady(slot) || !now.story || now.story[pk].length >= STORY_LOW[pk]) continue;
+      if (now.story[pk].length > before) storyWant.add(key);           /* still low: another batch */
+      else setTimeout(() => storySoon(slot), 30000);                   /* that batch added nothing: wait before asking again */
+      } finally { storyFlying.delete(key); }
+    }
+  } finally { storyRunning--; }
 }
 /* each batch covers 10 different series picked at random from the whole list (no favourites first);
    a series comes round again only after every series on the list has had a turn */
@@ -908,11 +944,11 @@ function storyTitles(a) {
 function storyPrompt(pk, titles, n, avoid) {
   const list = titles.map((m, k) => (k + 1) + '. ' + m.t + (m.r && m.r !== m.t ? ' (also known as ' + m.r + ')' : '')).join('\n');
   const head = 'You are writing questions for an anime quiz show. The contestant has watched these anime:\n' + list + '\n\n' +
-    'Write ' + n + ' hard trivia questions about what happens IN these anime: story events, characters and their abilities, powers, Stands, quirks, techniques and weapons, relationships and family, places, teams and organisations, items, rules of the world, and memorable moments. Spread the questions evenly across the list: at most ' + Math.ceil(n / titles.length) + ' questions about any one anime.\n' +
+    'Write ' + n + ' hard trivia questions about what happens IN these anime. Most of them should be about the STORY: events and turning points, who defeated or killed whom, rivals, mentors, friends and family, goals and motives, betrayals, secrets and reveals, how arcs end. The rest can be about abilities, powers, Stands, quirks, techniques, places, teams and organisations, and items. Mix the kinds: no more than a quarter of them about names of attacks or powers. Spread the questions evenly across the list: at most ' + Math.ceil(n / titles.length) + ' questions about any one anime.\n' +
     'Rules:\n' +
     (pk === 'board'
-      ? '- Every question must name its anime (or a main character, so it is clear which anime it is about). Example: "In JoJo\'s Bizarre Adventure: Golden Wind, what is the name of Giorno Giovanna\'s Stand?"\n'
-      : '- Keep every question SHORT: at most 12 words, because it is read aloud against a 60-second clock. Name a character or a short form of the anime so it is clear which anime it is about, and get straight to the point. Examples: "What is Giorno Giovanna\'s Stand called?", "In Bleach, who leads the 11th Division?"\n') +
+      ? '- Every question must name its anime (or a main character, so it is clear which anime it is about). Examples: "In Yu-Gi-Oh!, who does Yugi face in the final duel of Battle City?", "In JoJo\'s Bizarre Adventure: Golden Wind, what is the name of Giorno Giovanna\'s Stand?"\n'
+      : '- Keep every question SHORT: at most 12 words, because it is read aloud against a 60-second clock. Name a character or a short form of the anime so it is clear which anime it is about, and get straight to the point. Examples: "Who is Yugi Muto\'s greatest rival?", "Who killed Ace in One Piece?", "What does Naruto dream of becoming?", "What is Giorno Giovanna\'s Stand called?"\n') +
     '- Do NOT ask about studios, directors, creators, voice actors, release dates, episode counts or what the anime was adapted from.\n' +
     '- Ask about things a dedicated fan of that anime would know, not only the opening episode, but avoid tiny details nobody could remember.\n' +
     '- Only include a question if you are certain the answer is correct and unambiguous. Never guess.\n' +
