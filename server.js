@@ -463,70 +463,167 @@ async function alQuery(query, variables) {
 const AL_LIST_Q = 'query ($u: String) { MediaListCollection(userName: $u, type: ANIME, status_in: [COMPLETED, CURRENT, REPEATING, PAUSED]) { lists { entries { score status media { id title { romaji english } startDate { year } season seasonYear episodes format source studios(isMain: true) { nodes { name } } } } } } }';
 const AL_DETAIL_Q = 'query ($ids: [Int]) { Page(perPage: 25) { media(id_in: $ids, type: ANIME) { id staff(perPage: 12, sort: [RELEVANCE]) { edges { role node { name { full } } } } characters(perPage: 8, sort: [ROLE, RELEVANCE]) { edges { role node { name { full } } voiceActors(language: JAPANESE, sort: [RELEVANCE]) { name { full } } } } } } }';
 function alSlotName(slot) { return slot === 'chaser' ? S.chaser : ((S.players[Number(slot.slice(1))] || {}).n || slot); }
-function alBlank() { return { user: '', status: '', err: '', media: [], detail: 0, at: 0 }; }
-function alSet(slot, user) {
+function alBlank() { return { site: 'anilist', user: '', status: '', err: '', media: [], detail: 0, at: 0 }; }
+function alSet(slot, user, site) {
   if (!AL_SLOTS.includes(slot)) return false;
-  user = clip(user, 40).trim().replace(/^https?:\/\/anilist\.co\/user\//i, '').replace(/\/.*$/, '');
-  if (user && !/^[A-Za-z0-9_-]{2,30}$/.test(user)) { S.al[slot] = Object.assign(alBlank(), { user, status: 'error', err: 'That does not look like an AniList username' }); return true; }
+  site = site === 'mal' ? 'mal' : 'anilist';
+  user = clip(user, 60).trim()
+    .replace(/^https?:\/\/(www\.)?anilist\.co\/user\//i, '')
+    .replace(/^https?:\/\/(www\.)?myanimelist\.net\/(profile|animelist)\//i, '')
+    .replace(/[\/?#].*$/, '');
   const cur = S.al[slot] || alBlank();
-  if (cur.user.toLowerCase() === user.toLowerCase() && cur.status === 'ok') return false;
-  S.al[slot] = Object.assign(alBlank(), { user });
-  if (user) alLoad(slot, user);
+  /* an empty box only clears the list if that box is the one in use */
+  if (!user && cur.site !== site && cur.user) return false;
+  if (user && !/^[A-Za-z0-9_-]{2,30}$/.test(user)) { S.al[slot] = Object.assign(alBlank(), { site, user, status: 'error', err: 'That does not look like a ' + siteName(site) + ' username' }); roundsChanged(); return true; }
+  if (cur.site === site && cur.user.toLowerCase() === user.toLowerCase() && (cur.status === 'ok' || cur.status === 'loading')) return false;
+  S.al[slot] = Object.assign(alBlank(), { site, user });
+  if (user) alLoad(slot);
   roundsChanged();
   return true;
 }
-async function alLoad(slot, user) {
-  const mine = () => S.al[slot] && S.al[slot].user === user;
-  S.al[slot].status = 'loading'; S.al[slot].err = '';
+function siteName(site) { return site === 'mal' ? 'MyAnimeList' : 'AniList'; }
+const AL_MEDIA_FIELDS = 'id idMal title { romaji english } startDate { year } season seasonYear episodes format source studios(isMain: true) { nodes { name } }';
+const AL_DETAIL_FIELDS = 'staff(perPage: 12, sort: [RELEVANCE]) { edges { role node { name { full } } } } characters(perPage: 8, sort: [ROLE, RELEVANCE]) { edges { role node { name { full } } voiceActors(language: JAPANESE, sort: [RELEVANCE]) { name { full } } } }';
+const AL_BY_MAL_Q = 'query ($ids: [Int]) { Page(perPage: 25) { media(idMal_in: $ids, type: ANIME) { ' + AL_MEDIA_FIELDS + ' ' + AL_DETAIL_FIELDS + ' } } }';
+function compactMedia(m) {
+  const t = (m.title && (m.title.english || m.title.romaji)) || '';
+  if (!t) return null;
+  return {
+    id: m.id, mal: m.idMal || null, t: t.slice(0, 120), r: ((m.title && m.title.romaji) || '').slice(0, 120),
+    y: (m.startDate && m.startDate.year) || m.seasonYear || null, ssn: m.season || null, ep: m.episodes || null,
+    fmt: m.format || '', src: m.source || '', st: (((m.studios || {}).nodes || [])[0] || {}).name || '',
+    dir: '', cr: '', ch: [], d: 0
+  };
+}
+function applyDetail(m, x) {
+  const staff = ((x.staff || {}).edges || []);
+  const pick = re => { const s = staff.find(e => re.test(String(e.role || ''))); return s && s.node && s.node.name ? s.node.name.full : ''; };
+  m.dir = pick(/^Director$/i) || pick(/^Chief Director$/i);
+  m.cr = pick(/^Original Creator/i) || pick(/^Original Story/i);
+  m.ch = ((x.characters || {}).edges || []).map(e => ({
+    n: e.node && e.node.name ? e.node.name.full : '', role: e.role || '',
+    va: ((e.voiceActors || [])[0] || {}).name ? e.voiceActors[0].name.full : ''
+  })).filter(c => c.n);
+  m.d = 1;
+}
+/* AniList: the list itself, then characters and staff */
+async function anilistList(user) {
+  const d = await alQuery(AL_LIST_Q, { u: user });
+  const entries = [];
+  for (const l of ((d.MediaListCollection || {}).lists || [])) for (const e of (l.entries || [])) entries.push(e);
+  entries.sort((a, b) => (b.status === 'COMPLETED') - (a.status === 'COMPLETED') || (b.score || 0) - (a.score || 0));
+  const seen = new Set(), list = [];
+  for (const e of entries) {
+    if (!e.media || seen.has(e.media.id)) continue;
+    seen.add(e.media.id);
+    const m = compactMedia(e.media);
+    if (m) list.push(m);
+    if (list.length >= AL_MAX) break;
+  }
+  return list;
+}
+/* MyAnimeList: the list from MAL, the details from AniList by MAL number */
+const MAL_URL = (process.env.MAL_URL || 'https://myanimelist.net').replace(/\/$/, '');
+const MAL_API_URL = (process.env.MAL_API_URL || 'https://api.myanimelist.net/v2').replace(/\/$/, '');
+const MAL_CLIENT_ID = process.env.MAL_CLIENT_ID || '';
+let malNext = 0;
+async function malGet(url, headers) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const now = Date.now();
+    if (malNext > now) await alWait(malNext - now);
+    malNext = Math.max(Date.now(), malNext) + Number(process.env.MAL_GAP_MS || 1500);
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 30000);
+    let r, txt = '';
+    try {
+      r = await fetch(url, { signal: ctl.signal, headers: Object.assign({ accept: 'application/json', 'user-agent': 'AnimeChase/1.0 (game show)' }, headers || {}) });
+      txt = await r.text();
+    } finally { clearTimeout(tm); }
+    if (r.status === 429 || r.status >= 500) { await alWait((Number(r.headers.get('retry-after')) || 10) * 1000); continue; }
+    let j = null; try { j = JSON.parse(txt); } catch (e) { }
+    return { status: r.status, j };
+  }
+  throw new Error('MyAnimeList is busy, try again in a minute');
+}
+const MAL_STATUS_OK = new Set([1, 2, 3, 'watching', 'completed', 'on_hold']);
+async function malEntries(user) {
+  const out = [];
+  if (MAL_CLIENT_ID) {
+    let url = MAL_API_URL + '/users/' + encodeURIComponent(user) + '/animelist?fields=list_status&limit=1000&nsfw=true';
+    for (let page = 0; url && page < 5; page++) {
+      const { status, j } = await malGet(url, { 'X-MAL-CLIENT-ID': MAL_CLIENT_ID });
+      if (status === 403) throw new Error('this MyAnimeList list is private: make it public in MyAnimeList settings');
+      if (status === 404) throw new Error('no MyAnimeList user with that name');
+      if (status === 401) throw new Error('the MAL_CLIENT_ID setting was refused by MyAnimeList');
+      if (status !== 200 || !j) throw new Error('MyAnimeList answered ' + status);
+      for (const e of (j.data || [])) out.push({ id: e.node && e.node.id, status: (e.list_status || {}).status, score: (e.list_status || {}).score || 0 });
+      url = j.paging && j.paging.next ? j.paging.next : '';
+    }
+  } else {
+    for (let off = 0; off < 1500; off += 300) {
+      const { status, j } = await malGet(MAL_URL + '/animelist/' + encodeURIComponent(user) + '/load.json?status=7&offset=' + off);
+      if (status === 404) throw new Error('no MyAnimeList user with that name');
+      if (status !== 200 || !Array.isArray(j)) {
+        if (off) break;
+        throw new Error('could not read this MyAnimeList list: check the username and that the list is public');
+      }
+      for (const e of j) out.push({ id: e.anime_id, status: e.status, score: e.score || 0 });
+      if (j.length < 300) break;
+    }
+  }
+  return out.filter(e => e.id && MAL_STATUS_OK.has(e.status))
+    .sort((a, b) => (b.status === 2 || b.status === 'completed') - (a.status === 2 || a.status === 'completed') || b.score - a.score);
+}
+async function malList(user, onPart) {
+  const ids = [...new Set((await malEntries(user)).map(e => Number(e.id)))].slice(0, AL_MAX);
+  if (!ids.length) return [];
+  const list = [];
+  for (let i = 0; i < ids.length; i += 25) {
+    const part = ids.slice(i, i + 25);
+    const d = await alQuery(AL_BY_MAL_Q, { ids: part });
+    const found = new Map();
+    for (const x of (((d.Page || {}).media) || [])) { const m = compactMedia(x); if (m) { if (i < AL_DETAIL) applyDetail(m, x); found.set(x.idMal, m); } }
+    for (const id of part) if (found.has(id)) list.push(found.get(id));
+    if (!onPart(list, Math.min(ids.length, i + 25), ids.length)) return null;
+  }
+  return list;
+}
+async function alLoad(slot) {
+  const a0 = S.al[slot], user = a0.user, site = a0.site;
+  const mine = () => S.al[slot] && S.al[slot].user === user && S.al[slot].site === site;
+  a0.status = 'loading'; a0.err = '';
   pushHosts();
   try {
-    const d = await alQuery(AL_LIST_Q, { u: user });
-    if (!mine()) return;
-    const seen = new Set(), list = [];
-    const entries = [];
-    for (const l of ((d.MediaListCollection || {}).lists || [])) for (const e of (l.entries || [])) entries.push(e);
-    entries.sort((a, b) => (b.status === 'COMPLETED') - (a.status === 'COMPLETED') || (b.score || 0) - (a.score || 0));
-    for (const e of entries) {
-      const m = e.media;
-      if (!m || seen.has(m.id)) continue;
-      seen.add(m.id);
-      const t = (m.title && (m.title.english || m.title.romaji)) || '';
-      if (!t) continue;
-      list.push({
-        id: m.id, t: t.slice(0, 120), r: ((m.title && m.title.romaji) || '').slice(0, 120),
-        y: (m.startDate && m.startDate.year) || m.seasonYear || null, ssn: m.season || null, ep: m.episodes || null,
-        fmt: m.format || '', src: m.source || '', st: (((m.studios || {}).nodes || [])[0] || {}).name || '',
-        dir: '', cr: '', ch: []
+    if (site === 'mal') {
+      const list = await malList(user, (part, done, total) => {
+        if (!mine()) return false;
+        Object.assign(S.al[slot], { media: part.slice(), status: part.length ? 'ok' : 'loading', detail: part.filter(m => m.d).length, at: Date.now() });
+        if (part.length) roundsChanged();
+        commit();
+        return true;
       });
-      if (list.length >= AL_MAX) break;
+      if (list === null || !mine()) return;
+      if (!list.length) throw new Error('no watched anime on this list yet');
+      Object.assign(S.al[slot], { media: list, status: 'ok', at: Date.now(), detail: list.filter(m => m.d).length });
+      roundsChanged(); commit();
+      return;
     }
+    const list = await anilistList(user);
+    if (!mine()) return;
     if (!list.length) throw new Error('no watched anime on this list yet');
     Object.assign(S.al[slot], { media: list, status: 'ok', at: Date.now(), detail: 0 });
     roundsChanged(); commit();
-    /* characters, voice actors and staff, in small batches */
     const ids = list.slice(0, AL_DETAIL).map(m => m.id);
     for (let i = 0; i < ids.length; i += 25) {
       const dd = await alQuery(AL_DETAIL_Q, { ids: ids.slice(i, i + 25) });
       if (!mine()) return;
-      for (const x of (((dd.Page || {}).media) || [])) {
-        const m = list.find(y => y.id === x.id);
-        if (!m) continue;
-        const staff = ((x.staff || {}).edges || []);
-        const pick = re => { const s = staff.find(e => re.test(String(e.role || ''))); return s && s.node && s.node.name ? s.node.name.full : ''; };
-        m.dir = pick(/^Director$/i) || pick(/^Chief Director$/i);
-        m.cr = pick(/^Original Creator/i) || pick(/^Original Story/i);
-        m.ch = ((x.characters || {}).edges || []).map(e => ({
-          n: e.node && e.node.name ? e.node.name.full : '', role: e.role || '',
-          va: ((e.voiceActors || [])[0] || {}).name ? e.voiceActors[0].name.full : ''
-        })).filter(c => c.n);
-      }
+      for (const x of (((dd.Page || {}).media) || [])) { const m = list.find(y => y.id === x.id); if (m) applyDetail(m, x); }
       S.al[slot].detail = Math.min(ids.length, i + 25);
       commit();
     }
   } catch (e) {
     if (!mine()) return;
     S.al[slot].status = S.al[slot].media.length ? 'ok' : 'error';
-    S.al[slot].err = String((e && e.message) || e).slice(0, 140);
+    S.al[slot].err = String((e && e.message) || e).slice(0, 160);
     commit();
   }
 }
@@ -601,7 +698,7 @@ function alQuestion(slot, kind) {
     if (kind === 'board' && (!x.w || x.w.length < 2)) continue;
     if (seenSet.has(qKey(x.q))) continue;
     markSeen(x.q);
-    const note = 'From ' + alSlotName(slot) + "'s AniList (" + a.user + ')' + (m.r && m.r !== m.t ? ' · also known as ' + m.r : '');
+    const note = 'From ' + alSlotName(slot) + "'s " + siteName(a.site) + ' (' + a.user + ')' + (m.r && m.r !== m.t ? ' · also known as ' + m.r : '');
     const it = kind === 'board' ? boardItem(x.q, x.a, x.w[0], x.w[1], note, 'anilist') : qaItem(x.q, x.a, note, 'anilist');
     it.al = slot;
     return it;
@@ -631,7 +728,7 @@ function refillRound(kind) {
     refill(kind, '');
     const g = S.q[kind].shift();
     if (g) qq.push(g);
-    S.gen.warn = 'The AniList questions for this round have run out, so general questions are being used.';
+    S.gen.warn = 'The AniList and MyAnimeList questions for this round have run out, so general questions are being used.';
   }
 }
 
@@ -888,7 +985,7 @@ function edit(d) {
     case 'finalSecs': S.cfg.finalSecs = clampInt(v, 5, 3600, 120); return true;
     case 'answerSecs': S.cfg.answerSecs = clampInt(v, 2, 60, 5); return true;
     case 'showClock': S.cfg.showClock = !!v; return true;
-    case 'al': { const slot = String(d.i) === 'chaser' ? 'chaser' : (pi(i) ? 'p' + i : ''); if (!slot) return false; return alSet(slot, v); }
+    case 'al': case 'mal': { const slot = String(d.i) === 'chaser' ? 'chaser' : (pi(i) ? 'p' + i : ''); if (!slot) return false; return alSet(slot, v, f === 'mal' ? 'mal' : 'anilist'); }
     case 'offer': {
       const k = String(d.k);
       if (!(k in ROW)) return false;
@@ -934,7 +1031,7 @@ function act(a, d) {
     case 'qAdd': return addQ(String(d.k), d.text, d.g ? String(d.g) : '');
     case 'qGen': for (const k of KINDS) generate(k, true); return true;
     case 'qHistory': rebuildSeen(true); S.gen.warn = ''; refillAll(); return true;
-    case 'alReload': { const slot = String(v); if (!AL_SLOTS.includes(slot) || !S.al[slot] || !S.al[slot].user) return false; const u = S.al[slot].user; S.al[slot] = Object.assign(alBlank(), { user: u }); alLoad(slot, u); return true; }
+    case 'alReload': { const slot = String(v); if (!AL_SLOTS.includes(slot) || !S.al[slot] || !S.al[slot].user) return false; const u = S.al[slot].user, st = S.al[slot].site; S.al[slot] = Object.assign(alBlank(), { site: st, user: u }); alLoad(slot); return true; }
 
     case 'cashStart':
       if (!pi(i)) return false;
@@ -1074,7 +1171,7 @@ function stateFor(cl) {
     out.acount = { cash: al('cash').length, board: al('board').length, final: al('final').length };
     out.next = { cash: al('cash')[1] || null, final: al('final')[1] || null };
     out.al = {};
-    for (const k of AL_SLOTS) { const a = S.al[k] || alBlank(); out.al[k] = { user: a.user, status: a.status, err: a.err, count: a.media.length, detail: a.detail, detailOf: Math.min(AL_DETAIL, a.media.length) }; }
+    for (const k of AL_SLOTS) { const a = S.al[k] || alBlank(); out.al[k] = { site: a.site || 'anilist', user: a.user, status: a.status, err: a.err, count: a.media.length, detail: a.detail, detailOf: Math.min(AL_DETAIL, a.media.length) }; }
     out.alSrc = { cash: roundSources('cash'), board: roundSources('board'), final: roundSources('final') };
     out.queue = { cash: S.q.cash.slice(0, 8), board: S.q.board.slice(0, 8), final: S.q.final.slice(0, 8) };
     out.gen = { ai: GEN_ON, provider: GEN_LABEL, working: Object.values(genBusy).some(Boolean), err: S.gen.err, warn: S.gen.warn, bankLeft: bankLeft() };

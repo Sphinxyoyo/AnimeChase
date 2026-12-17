@@ -444,6 +444,8 @@ button.choice{font:inherit;font-weight:700;color:inherit;text-align:left;cursor:
 .qgenre>h3{color:var(--violet)}
 
 /* ---------- AniList ---------- */
+.albox{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
+.albox input{width:9.5em;min-width:0}
 input.al.ok{border-color:var(--good)}
 input.al.bad{border-color:var(--bad)}
 input.al.busy{border-color:var(--gold)}
@@ -680,7 +682,7 @@ function audShell(){
   for(var i=0;i<12;i++){pet+='<i style="--x:'+((i*83+7)%96)+'%;--s:'+(0.9+(i%4)*0.25).toFixed(2)+'cqw;--t:'+(13+(i*5)%9)+'s;--d:-'+((i*3.7)%14).toFixed(1)+'s"></i>'}
   return '<div class="aud-wrap"><div class="frame"><div class="petals">'+pet+'</div><div class="fr-in"><div class="fr-top"><div class="fr-logo">ANIME <span>CHASE</span></div><div class="fr-tag" id="a-tag"></div></div>'+
   '<div class="fr-stage" id="a-stage"></div><div id="a-bottom"></div></div>'+
-  '<div class="fr-ctl"><button class="ghost" data-a="snd">'+sndLabel()+'</button><button class="ghost" data-a="fs">Fullscreen</button>'+(link==='audience'?'<button class="ghost" data-a="menu">Menu</button>':'')+'</div></div><div id="a-vote"></div></div>';
+  '<div class="fr-ctl"><button class="ghost" data-a="snd">'+sndLabel()+'</button><button class="ghost" data-a="fs">Fullscreen</button></div></div><div id="a-vote"></div></div>';
 }
 function renderAudience(){
   if(!document.getElementById('a-stage')){app.innerHTML=audShell();lastPhase=null;lastLabel=null;prevKeys={};lastPct=0}
@@ -719,8 +721,8 @@ function hTable(){
   var fund=prizeFund();
   return '<div class="host">'+htop('Contestant table')+
   '<section class="panel"><h2>Contestants</h2><div class="hint">Cash builder money sets the head-to-head offers for each contestant. Brought back is what they won in their head-to-head, and only that counts towards the prize fund (a minus takes money away). Clear Brought back to mark someone as not played yet.</div>'+
-  '<div class="prow phead" aria-hidden="true"><span></span><span>Name</span><span>Cash builder</span><span>Brought back</span><span>AniList</span><span></span><span></span><span></span></div>'+rows+
-  '<div class="row">'+picCell('chaser',S.chaserImg,S.chaser)+'<label class="row">Chaser <input data-f="chaser" value="'+esc(S.chaser)+'"></label><label class="row">AniList '+alInput('chaser','chaser',S.chaser)+'</label><span class="status">Prize fund '+money(fund)+'</span>'+
+  '<div class="prow phead" aria-hidden="true"><span></span><span>Name</span><span>Cash builder</span><span>Brought back</span><span>AniList or MyAnimeList</span><span></span><span></span><span></span></div>'+rows+
+  '<div class="row">'+picCell('chaser',S.chaserImg,S.chaser)+'<label class="row">Chaser <input data-f="chaser" value="'+esc(S.chaser)+'"></label><span class="row">'+alInput('chaser','chaser',S.chaser)+'</span><span class="status">Prize fund '+money(fund)+'</span>'+
   '<button class="btn gold" data-a="finalStart"'+(activeCount()<1?' disabled':'')+'>Start final chase</button></div></section>'+
   linksPanel()+'<section class="panel"><h2>Settings</h2><div class="row">'+
   '<label class="row">Currency <input style="width:4em" data-f="cur" value="'+esc(S.cfg.cur)+'"></label>'+
@@ -1082,7 +1084,7 @@ function qAddBox(k,label,taId,g){
 }
 function qPanel(){
   var g=S.gen||{},bl=g.bankLeft||{qa:0,board:0};
-  var st='<div class="hint">Questions are never repeated. Add each person\'s AniList username on the contestant table and their rounds use questions made from the anime on their list: the cash builder uses the player\'s list, the head-to-head mixes the player\'s and the chaser\'s, the final chase mixes the remaining contestants\' lists in the player round and uses the chaser\'s in the chaser round. Anyone without an AniList gets the general questions below.</div>'+
+  var st='<div class="hint">Questions are never repeated. Add each person\'s AniList or MyAnimeList username on the contestant table (fill in one of the two boxes) and their rounds use questions made from the anime on their list: the cash builder uses the player\'s list, the head-to-head mixes the player\'s and the chaser\'s, the final chase mixes the remaining contestants\' lists in the player round and uses the chaser\'s in the chaser round. Anyone without a list gets the general questions below.</div>'+
     alPanel()+
     '<div class="row"><span class="status">Built-in left: '+bl.qa+' quick-fire, '+bl.board+' head-to-head</span>'+(g.ai?'<span class="status">Generator: '+esc(g.provider||'')+(g.working?', writing\u2026':'')+'</span>':'')+'</div>'+
     (g.err?'<div class="hint neg">'+esc(g.err)+'</div>':'')+(g.warn?'<div class="hint neg">'+esc(g.warn)+'</div>':'');
@@ -1098,13 +1100,18 @@ function qPanel(){
 
 /* ---------- host: AniList ---------- */
 function alInput(slot,idx,name){
-  var a=(S.al&&S.al[slot])||{};
-  var cls=a.status==='ok'?'al ok':a.status==='error'?'al bad':a.status==='loading'?'al busy':'al';
-  return '<input class="'+cls+'" data-f="al" data-i="'+idx+'" value="'+esc(a.user||'')+'" placeholder="AniList username" aria-label="AniList username for '+esc(name)+'" title="'+esc(alStatusText(a))+'">';
+  var a=(S.al&&S.al[slot])||{},site=a.site||'anilist';
+  function box(f,which,label){
+    var on=a.user&&site===which;
+    var cls='al'+(on?(a.status==='ok'?' ok':a.status==='error'?' bad':a.status==='loading'?' busy':''):'');
+    return '<input class="'+cls+'" data-f="'+f+'" data-i="'+idx+'" value="'+(on?esc(a.user):'')+'" placeholder="'+label+'" aria-label="'+label+' username for '+esc(name)+'" title="'+esc(on?alStatusText(a):(a.user?'Typing here replaces the '+siteLabel(site)+' list':'No list: general questions'))+'">';
+  }
+  return '<span class="albox">'+box('al','anilist','AniList')+box('mal','mal','MyAnimeList')+'</span>';
 }
+function siteLabel(site){return site==='mal'?'MyAnimeList':'AniList'}
 function alStatusText(a){
-  if(!a||!a.user)return 'No AniList: general questions';
-  if(a.status==='loading')return 'Loading '+a.user+'\u2026';
+  if(!a||!a.user)return 'No list: general questions';
+  if(a.status==='loading')return 'Loading '+a.user+'\u2026'+(a.count?' '+a.count+' anime so far':'');
   if(a.status==='error')return a.err||'Could not load';
   if(a.status==='ok')return a.count+' anime loaded'+(a.detail<a.detailOf?', loading characters and staff '+a.detail+'/'+a.detailOf:'')+(a.err?' ('+a.err+')':'');
   return '';
@@ -1115,15 +1122,15 @@ function alPanel(){
     var a=(S.al&&S.al[x[0]])||{};
     if(!a.user)return '';
     var cls=a.status==='error'?' neg':'';
-    return '<div class="alrow"><b>'+esc(x[1])+'</b><span class="hint">'+esc(a.user)+'</span><span class="hint'+cls+'">'+esc(alStatusText(a))+'</span><button class="btn" data-a="alReload" data-v="'+x[0]+'"'+(a.status==='loading'?' disabled':'')+'>Reload</button></div>';
+    return '<div class="alrow"><b>'+esc(x[1])+'</b><span class="hint">'+siteLabel(a.site)+': '+esc(a.user)+'</span><span class="hint'+cls+'">'+esc(alStatusText(a))+'</span><button class="btn" data-a="alReload" data-v="'+x[0]+'"'+(a.status==='loading'?' disabled':'')+'>Reload</button></div>';
   }).join('');
-  return rows?'<div class="alpanel"><h3>ANILIST</h3>'+rows+'</div>':'';
+  return rows?'<div class="alpanel"><h3>ANIME LISTS</h3>'+rows+'</div>':'';
 }
 function alSourceLine(kind){
   var src=(S.alSrc&&S.alSrc[kind])||[];
   if(!src.length)return '<span class="hint">General questions</span>';
   var names=src.map(function(k){return k==='chaser'?S.chaser:(S.players[+k.slice(1)]||{}).n});
-  return '<span class="hint">From the AniList of '+esc(names.join(', '))+'</span>';
+  return '<span class="hint">From the anime lists of '+esc(names.join(', '))+'</span>';
 }
 
 /* keep the host's cursor and open sections when the console redraws */
