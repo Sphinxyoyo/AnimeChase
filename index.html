@@ -463,6 +463,18 @@ input.al.busy{border-color:var(--gold)}
 .ichip.wait{border-color:var(--gold);color:var(--gold);opacity:1}
 .ichip.on{border-color:var(--good);color:var(--good);opacity:1}
 @media (max-width:800px){.irow{grid-template-columns:1fr auto}.irow .ibody,.irow .ibtns{grid-column:1/-1;justify-content:flex-start}}
+
+/* ---------- your own questions, AI switch ---------- */
+.airow{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:6px 0 12px}
+.aibtn{min-width:5em}
+.aibtn.on{border-color:var(--good);color:var(--good)}
+.ownp{border:1px solid var(--line);border-radius:10px;padding:12px;margin:4px 0 14px;display:flex;flex-direction:column;gap:10px}
+.ownh{margin:0}
+.ownk h3{margin:6px 0}
+.qadd2{display:flex;gap:8px;align-items:flex-start;margin-top:6px}
+.qadd2 textarea{flex:1;min-width:0;min-height:3.6em;resize:vertical}
+.ownq{margin-top:14px;border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+.ownq summary{cursor:pointer;font-weight:600}
 </style>
 </head><body><div id="app"></div>
 <script>
@@ -765,7 +777,7 @@ function hCash(){
   '<h3>MONEY</h3><div class="kpi g">'+money(c.money)+'</div>'+
   '<div class="row"><button class="btn pri" data-a="cashToggle"'+((c.done||c.left<=0)?' disabled':'')+'>'+(c.running?'Pause':(c.left<S.cfg.cashSecs?'Resume':'Start timer'))+'</button><button class="btn" data-a="cashReset">Reset round</button>'+clockBtn()+'</div>'+
   (c.done?'<div class="status">Time is up.</div>':'')+
-  '<button class="btn gold" data-a="cashSave">Save '+money(c.money)+' to '+esc(p.n)+' and go to table</button></section></div></div>';
+  '<button class="btn gold" data-a="cashSave">Save '+money(c.money)+' to '+esc(p.n)+' and go to table</button></section></div>'+ownQuick('cash')+'</div>';
 }
 function hBoard(){
   var b=S.board,p=S.players[S.sel],q=curQ('board'),canQ=b.start&&!b.result,mini=ladder(b);
@@ -798,7 +810,7 @@ function hBoard(){
   '<button class="btn ok" data-a="bnext"'+((b.rev.p&&b.rev.a&&b.rev.c&&!b.result)?'':' disabled')+'>Next question</button></div></section>'+
   '<section class="panel mini"><h3>BOARD</h3>'+mini+
   (b.result?'<div class="status">'+(b.result==='home'?esc(p.n)+' is home with '+money(b.amt):esc(p.n)+' was caught')+'</div><button class="btn gold" data-a="boardSave">'+(b.result==='home'?'Bank '+money(b.amt)+' and go to table':'Eliminate and go to table')+'</button>':'')+
-  '</section></div></div>';
+  '</section></div>'+ownQuick('board')+'</div>';
 }
 function hFinal(){
   var f=S.final,q=curQ('final'),act=activeCount();
@@ -819,7 +831,7 @@ function hFinal(){
   '<div class="row"><button class="btn pri" data-a="ftoggle"'+((!f.round||f.over||f.left<=0||f.push||f.rev)?' disabled':'')+'>'+(f.running?'Pause':(f.left<S.cfg.finalSecs?'Resume':'Start timer'))+'</button>'+clockBtn()+'</div>'+
   (status?'<div class="status">'+status+'</div>':'')+
   '<div class="status">Prize fund '+money(fund)+'</div>'+
-  '<button class="btn gold" data-a="fsave">Back to table</button></section></div></div>';
+  '<button class="btn gold" data-a="fsave">Back to table</button></section></div>'+ownQuick('final')+'</div>';
 }
 function hostView(){
   return S.phase==='cash'?hCash():S.phase==='board'?hBoard():S.phase==='final'?hFinal():hTable();
@@ -1098,11 +1110,36 @@ function qRows(k,items,headLocked){
     return '<div class="qrow"><span class="qn">'+(n+1)+'</span><input'+base+' data-x="q" value="'+esc(it.q)+'" aria-label="Question"><input class="okc"'+base+' data-x="a" value="'+esc(it.a)+'" aria-label="Answer">'+del+note+'</div>';
   }).join('');
 }
-function qAddBox(k,label,taId,g){
+function qAddBox(k,label,taId){
   var fmt=k==='board'?'Question | Correct | Wrong | Wrong':'Question | Answer';
   var key=taId.slice(3);
-  return '<details class="qadd" id="qd-'+key+'"'+(drafts[key]?' open':'')+'><summary>Add your own '+label+' questions</summary><textarea id="'+taId+'" aria-label="Your own '+label+' questions" placeholder="'+fmt+' (one per line)">'+esc(drafts[key]||'')+'</textarea>'+
-    '<button class="btn pri" data-a="qAdd" data-k="'+k+'" data-g="'+esc(g||'')+'" data-ta="'+taId+'">Ask these next</button></details>';
+  return '<div class="qadd2"><textarea id="'+taId+'" aria-label="Your own '+label+' questions" placeholder="'+fmt+'\n(one question per line)">'+esc(drafts[key]||'')+'</textarea>'+
+    '<button class="btn pri" data-a="qAdd" data-k="'+k+'" data-ta="'+taId+'">Add</button></div>';
+}
+function aiRow(){
+  var g=S.gen||{};
+  if(!g.ai)return '<div class="airow"><b>AI question writing</b><span class="hint">Not set up. Add a GEMINI_API_KEY or GROQ_API_KEY setting on Render to use it (see the README).</span></div>';
+  return '<div class="airow"><b>AI question writing</b><button class="btn aibtn'+(g.on?' on':'')+'" data-a="aiToggle" aria-pressed="'+(g.on?'true':'false')+'">'+(g.on?'On':'Off')+'</button>'+
+    '<span class="hint">'+(g.on?'Gemini or Groq write new general and story questions while you play.':'Nothing new is written and AI-written questions are held back'+(g.held?' ('+g.held+' kept for later)':'')+'. Questions you add, list questions and the built-in set are still used.')+'</span></div>';
+}
+var ownErr={};
+/* on the round screens: add your own question for this round without leaving it */
+function ownQuick(k){
+  var items=(S.own&&S.own[k])||[],label={cash:'cash builder',board:'head-to-head',final:'final chase'}[k];
+  var n=items.filter(function(x){return !(S.cur&&S.cur[k]&&x.id===S.cur[k].id)}).length;
+  return '<details class="ownq"'+(drafts[k]||ownErr[k]?' open':'')+'><summary>Add your own '+label+' question'+(n?' <span class="hint">('+n+' waiting, asked next)</span>':'')+'</summary>'+
+    '<div class="hint">It comes right after the question on screen. More options are on the contestant table screen.</div>'+
+    qAddBox(k,label,'qa-'+k)+(ownErr[k]?'<div class="hint neg" role="alert">'+esc(ownErr[k])+'</div>':'')+'</details>';
+}
+function ownPanel(){
+  var own=S.own||{cash:[],board:[],final:[]};
+  var rows=[['cash','Cash builder'],['board','Head-to-head'],['final','Final chase']].map(function(kd){
+    var k=kd[0],items=own[k]||[],cur=S.cur&&S.cur[k];
+    var locked=S.phase===k&&cur&&items.length&&items[0].id===cur.id;
+    return '<div class="ownk"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+(items.length?items.length+' waiting, asked next':'none waiting')+'</span></h3>'+
+      qRows(k,items,locked)+qAddBox(k,kd[1].toLowerCase(),'qa-'+k)+(ownErr[k]?'<div class="hint neg" role="alert">'+esc(ownErr[k])+'</div>':'')+'</div>';
+  }).join('');
+  return '<div class="ownp"><h3 class="ownh">YOUR OWN QUESTIONS</h3><div class="hint">Type one per line and press Add. They are asked next in that kind of round, for any player, before AI, list or built-in questions. If you add one while a question is on screen, it comes right after it. Unused ones wait for the next round. You can edit or remove them below.</div>'+rows+'</div>';
 }
 function qPanel(){
   var g=S.gen||{},bl=g.bankLeft||{qa:0,board:0};
@@ -1114,10 +1151,10 @@ function qPanel(){
     '<div class="row"><button class="btn" data-a="qHistory">Allow used questions again</button></div>';
   var lists=[['cash','Cash builder'],['board','Head-to-head'],['final','Final chase']].map(function(kd){
     var k=kd[0],items=(S.queue&&S.queue[k])||[];
-    return '<div class="qlist"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+((S.counts&&S.counts[k])||0)+' ready, next '+items.length+' shown</span></h3>'+(qRows(k,items,S.phase===k&&!(S.genres||[]).some(function(x){return x.i===S.sel}))||'<div class="hint">None ready.</div>')+qAddBox(k,kd[1].toLowerCase(),'qa-'+k)+'</div>';
+    return '<div class="qlist"><h3>GENERAL '+kd[1].toUpperCase()+' <span class="hint">'+((S.counts&&S.counts[k])||0)+' ready, next '+items.length+' shown (used when a player has no list)</span></h3>'+(qRows(k,items,S.phase===k&&S.cur&&S.cur[k]&&items[0]&&items[0].id===S.cur[k].id)||'<div class="hint">None ready.</div>')+'</div>';
   }).join('');
   var per='';
-  return '<section class="panel"><h2>Questions</h2>'+st+topic+lists+per+'</section>';
+  return '<section class="panel"><h2>Questions</h2>'+aiRow()+ownPanel()+st+topic+lists+per+'</section>';
 }
 
 /* ---------- host: AniList ---------- */
@@ -1338,7 +1375,12 @@ app.addEventListener('click',function(e){
   if(a==='copy'){var inp=document.getElementById(el.dataset.v);if(inp){inp.select();try{var pr=navigator.clipboard&&navigator.clipboard.writeText(inp.value);if(pr&&pr.catch)pr.catch(function(){})}catch(x){}}return}
   if(a==='snd'){toggleSound();return}
   if(role==='host'){
-    if(a==='qAdd'){var ta=document.getElementById(el.dataset.ta);act('qAdd',{k:el.dataset.k,g:el.dataset.g,text:ta?ta.value:''});drafts[el.dataset.ta.slice(3)]='';return}
+    if(a==='qAdd'){
+      var ta=document.getElementById(el.dataset.ta),k=el.dataset.k;if(!ta||!ta.value.trim())return;
+      var need=k==='board'?4:2,lines=ta.value.split('\n').map(function(x){return x.trim()}).filter(Boolean);
+      var bad=lines.filter(function(x){return x.split('|').filter(function(y){return y.trim()}).length<need});
+      if(bad.length){ownErr[k]='Line "'+bad[0].slice(0,60)+'" needs '+(k==='board'?'a question, the right answer and two wrong ones':'a question and an answer')+', separated by | . Nothing was added yet.';render();return}
+      ownErr[k]='';act('qAdd',{k:k,text:ta.value});drafts[el.dataset.ta.slice(3)]='';ta.value='';return}
     if(a==='reset1'){armReset=true;render();return}
     if(a==='invArm'){armInv=el.dataset.v;render();return}
     if(a==='invCancel'){armInv='';render();return}

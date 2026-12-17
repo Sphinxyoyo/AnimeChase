@@ -241,6 +241,8 @@ const PROV_MODEL = { gemini: GEMINI_MODEL, claude: API_MODEL, groq: GROQ_MODEL }
 const provRest = {};   /* provider -> time it can be tried again */
 const provWhy = {};
 const GEN_ON = PROVIDERS.length > 0;
+/* the host can switch AI writing off during the show; GEN_ON only says whether a generator is set up */
+function genActive() { return GEN_ON && S.cfg.ai !== false; }
 const GEN_LABEL = PROVIDERS.map(x => PROV_NAME[x] + ' (' + PROV_MODEL[x] + ')').join(', then ');
 function genLabelNow() {
   const now = Date.now();
@@ -279,6 +281,7 @@ function allLists() {
   const out = [];
   for (const k of KINDS) out.push([k, '', S.q[k]]);
   for (const k of KINDS) out.push([k, 'r', S.rq[k]]);
+  for (const k of KINDS) out.push([k, 'own', S.own[k]]);
   for (const g of Object.keys(S.gq)) for (const k of Object.keys(S.gq[g])) out.push([k, g, S.gq[g][k]]);
   return out;
 }
@@ -309,6 +312,7 @@ function genreKeyOf(i) { const p = S.players[i]; return p && p.genre ? qKey(p.ge
 function qlist(kind, gk) {
   if (!gk) return S.q[kind];
   if (gk === 'r') return S.rq[kind];
+  if (gk === 'own') return S.own[kind];
   if (!S.gq[gk]) S.gq[gk] = { cash: [], board: [] };
   if (!S.gq[gk][kind]) S.gq[gk][kind] = [];
   return S.gq[gk][kind];
@@ -346,12 +350,13 @@ function recycle(kind, qq) {
 }
 function refill(kind, gk) {
   gk = gk || '';
+  if (gk === 'own') return;
   if (gk === 'r') { if (kind !== 'board') { const rq = S.rq[kind]; for (let i = rq.length - 1; i >= 1; i--) if (!keepQA(rq[i])) rq.splice(i, 1); } return refillRound(kind); }
   const qq = qlist(kind, gk), ph = filterFor(gk);
   if (kind !== 'board') for (let i = qq.length - 1; i >= 1; i--) if (!keepQA(qq[i])) { unSeen(qq[i].q); qq.splice(i, 1); }
   const target = gk ? GTARGET[kind] : TARGET[kind], low = gk ? GLOW[kind] : LOW[kind];
   while (qq.length < target) { const it = bankNext(kind, ph); if (!it) break; qq.push(it); }
-  if (GEN_ON && qq.length < low) generate(kind, false, gk);
+  if (genActive() && qq.length < low) generate(kind, false, gk);
   if (!qq.length && !genBusy[gk + '|' + kind]) {
     /* nothing matches the topic and nothing is being written: mix in other questions rather than stall */
     const it = ph ? bankNext(kind, null) : null;
@@ -366,8 +371,34 @@ function refillAll() {
   for (const k of KINDS) refill(k, '');
   roundsChanged();
 }
-function nextQ(kind) { const gk = curKey(kind); qlist(kind, gk).shift(); refill(kind, gk); }
-function curQ(kind) { return qlist(kind, curKey(kind))[0] || null; }
+function nextQ(kind) {
+  if (ownHead(kind)) S.own[kind].shift();
+  else { const gk = curKey(kind); qlist(kind, gk).shift(); refill(kind, gk); }
+  for (const it of S.own[kind]) delete it.wait;
+}
+/* ---------- your own questions: always asked next, in any round ----------
+   A question added while another is on screen waits ("wait") until that one is done. */
+function ownHead(kind) { const o = S.own[kind]; return (S.phase === kind && o.length && !o[0].wait) ? o[0] : null; }
+function curQ(kind) { return ownHead(kind) || qlist(kind, curKey(kind))[0] || null; }
+function setAI(on) {
+  on = !!on;
+  if (S.cfg.ai === on) return false;
+  S.cfg.ai = on;
+  for (const k of KINDS) {
+    const l = S.q[k];
+    if (!on) {
+      /* keep AI-written questions aside (not wasted), except the one on screen */
+      const from = S.phase === k ? 1 : 0;   /* the question on screen stays */
+      for (let i = l.length - 1; i >= from; i--) if (l[i].src === 'ai') S.aiHold[k].unshift(l.splice(i, 1)[0]);
+    } else if (S.aiHold[k].length) { l.push(...S.aiHold[k]); S.aiHold[k] = []; }
+  }
+  /* rebuild list rounds: story questions go back to their stock */
+  S.rq.sig = {};
+  if (!on) for (const k of KINDS) for (let i = S.rq[k].length - 1; i >= (S.phase === k ? 1 : 0); i--) { const it = S.rq[k][i]; if (it.story && it.al && S.al[it.al] && S.al[it.al].story) { unSeen(it.q); S.al[it.al].story[it.ch ? 'board' : 'qa'].unshift(it); S.rq[k].splice(i, 1); } }
+  refillAll();
+  if (on) for (const slot of AL_SLOTS) storySoon(slot);
+  return true;
+}
 /* when leaving a round, the question on screen counts as used */
 function retire() {
   const c = S.cash, b = S.board, f = S.final;
@@ -378,7 +409,7 @@ function retire() {
 function resetVotes(b) { b.votes = {}; b.pred = false; }
 function skipQ(k) {
   const l = qlist(k, curKey(k));
-  if (!l || !l.length) return false;
+  if (!ownHead(k) && (!l || !l.length)) return false;
   if (k === 'cash') { if (S.cash.rev) return false; }
   else if (k === 'final') { if (S.final.rev || S.final.push) return false; }
   else {
@@ -408,23 +439,24 @@ function editQ(d) {
 }
 function delQ(k, id) {
   const f = findQ(String(id));
-  if (!f || (f.i === 0 && S.phase === f.k && curKey(f.k) === f.g)) return false;
+  if (!f) return false;
+  if (f.g === 'own') { if (curQ(f.k) === f.it) return false; f.l.splice(f.i, 1); return true; }
+  if (f.i === 0 && S.phase === f.k && curKey(f.k) === f.g && !ownHead(f.k)) return false;
   f.l.splice(f.i, 1);
   refill(f.k, f.g);
   return true;
 }
-/* own questions go to the general queue, or to one contestant's topic queue */
-function addQ(k, text, gk) {
-  gk = gk && S.gq[gk] && k !== 'final' ? gk : '';
+/* your own questions go to their own queue and are asked next in any round of that kind */
+function addQ(k, text) {
   if (!KINDS.includes(k)) return false;
   const items = (k === 'board'
     ? parseBoard(clip(text, 60000)).map(x => ({ id: newId(), q: x.q, ch: x.ch, c: x.c, note: '', src: 'own' }))
     : parseQA(clip(text, 60000)).filter(x => x.a).map(x => qaItem(x.q, x.a, '', 'own'))).slice(0, 200);
   if (!items.length) return false;
-  items.forEach(x => markSeen(x.q));
-  const l = qlist(k, gk);
-  const pos = (S.phase === k && curKey(k) === gk && l.length) ? 1 : 0;
-  l.splice(pos, 0, ...items);
+  /* during that round, a question is already on screen: these come right after it */
+  const wait = S.phase === k && !!curQ(k);
+  items.forEach(x => { markSeen(x.q); if (wait) x.wait = 1; });
+  S.own[k].push(...items);
   return true;
 }
 /* drop queued questions that no longer fit; built-in ones go back to the pool */
@@ -836,7 +868,7 @@ function alQuestion(slot, kind) {
   const pk = kind === 'board' ? 'board' : 'qa';
   /* 1: a story question the generator wrote for this list (most of a round when a generator is set up) */
   const pool = (a.story && a.story[pk]) || [];
-  if (pool.length && Math.random() < 0.9) {
+  if (genActive() && pool.length && Math.random() < 0.9) {
     for (let i = pool.length - 1; i >= 0; i--) if (seenSet.has(qKey(pool[i].q)) || (pk === 'qa' && !keepQA(pool[i]))) pool.splice(i, 1);
     let idx = pool.findIndex(it => !recentWithin(it.fk, RECENT_N));
     if (idx < 0) idx = pool.findIndex(it => !recentWithin(it.fk, 3));   /* nothing else left: allow a series from 4 or more questions ago */
@@ -881,7 +913,7 @@ const storyWant = new Set(), storyFlying = new Set();
 let storyRunning = 0;
 const STORY_WORKERS = 2;  /* two batches at once, so the current player never waits behind someone else's batch */
 function storySoon(slot) {
-  if (!GEN_ON || !alReady(slot)) return;
+  if (!genActive() || !alReady(slot)) return;
   const a = S.al[slot];
   a.story = a.story || { qa: [], board: [] };
   for (const pk of ['qa', 'board']) if (a.story[pk].length < STORY_LOW[pk]) storyWant.add(slot + '|' + pk);
@@ -961,7 +993,7 @@ function storyPrompt(pk, titles, n, avoid) {
 }
 async function writeStory(slot, pk) {
   const a = S.al[slot];
-  if (!GEN_ON || !alReady(slot) || Date.now() < genBackoff) return;
+  if (!genActive() || !alReady(slot) || Date.now() < genBackoff) return;
   const user = a.user, site = a.site;
   const titles = storyTitles(a);
   const avoid = S.seen.slice(-80).join('\n');
@@ -997,7 +1029,7 @@ function refillRound(kind) {
   const qq = S.rq[kind];
   if (S.rq.sig[kind] !== sig) {
     /* the question on screen stays only if it still belongs to this round's lists */
-    const keep = qq.length && S.phase === kind && src.includes(qq[0].al) ? qq.slice(0, 1) : [];
+    const keep = qq.length && S.phase === kind && src.includes(qq[0].al) && !(qq[0].story && !genActive()) ? qq.slice(0, 1) : [];
     qq.slice(keep.length).forEach(it => {
       if (it.story && it.al && S.al[it.al] && S.al[it.al].story) { unSeen(it.q); S.al[it.al].story[it.ch ? 'board' : 'qa'].unshift(it); }
       else if (it.src === 'anilist' || it.src === 'bank') unSeen(it.q);
@@ -1143,7 +1175,7 @@ function toItem(kind, x) {
 async function generate(kind, force, gk) {
   gk = gk || '';
   const bk = gk + '|' + kind;
-  if (!GEN_ON || genBusy[bk] || (!force && Date.now() < genBackoff)) return;
+  if (!genActive() || genBusy[bk] || (!force && Date.now() < genBackoff)) return;
   genBusy[bk] = true;
   pushHosts();
   const n = kind === 'board' ? 12 : 25;
@@ -1216,10 +1248,10 @@ function mkFinal(s) {
 function mk() {
   const s = {
     v: 0, phase: 'table',
-    cfg: { cur: '$', cashSecs: 60, perCorrect: 500, finalSecs: 120, answerSecs: 5, topic: DEFAULT_TOPIC, showClock: false },
+    cfg: { cur: '$', cashSecs: 60, perCorrect: 500, finalSecs: 120, answerSecs: 5, topic: DEFAULT_TOPIC, showClock: false, ai: true },
     chaser: 'The Chaser',
     players: [1, 2, 3, 4].map(i => ({ n: 'Player ' + i, cb: 0, m: 0, played: false, out: false, genre: '' })),
-    sel: 0, ptr: { cash: 0, board: 0, final: 0 }, imgs: {}, inv: invNormal(), q: { cash: [], board: [], final: [] }, rq: { cash: [], board: [], final: [], sig: {}, turn: {} }, al: { p0: alBlank(), p1: alBlank(), p2: alBlank(), p3: alBlank(), chaser: alBlank() }, gq: {}, gtext: {}, seen: [], pscore: {}, gen: { err: '', warn: '' }
+    sel: 0, ptr: { cash: 0, board: 0, final: 0 }, imgs: {}, own: { cash: [], board: [], final: [] }, aiHold: { cash: [], board: [], final: [] }, inv: invNormal(), q: { cash: [], board: [], final: [] }, rq: { cash: [], board: [], final: [], sig: {}, turn: {} }, al: { p0: alBlank(), p1: alBlank(), p2: alBlank(), p3: alBlank(), chaser: alBlank() }, gq: {}, gtext: {}, seen: [], pscore: {}, gen: { err: '', warn: '' }
   };
   s.cash = { left: 60, running: false, money: 0, qi: 0, rev: null, done: false };
   s.board = mkBoardFor(s, 0);
@@ -1240,6 +1272,9 @@ function loadState() {
       s.players.forEach(p => { p.genre = ''; });
       s.gq = {}; s.gtext = {};
       s.inv = invNormal(s.inv);
+      s.own = s.own && Array.isArray(s.own.cash) ? s.own : { cash: [], board: [], final: [] };
+      s.aiHold = s.aiHold && Array.isArray(s.aiHold.cash) ? s.aiHold : { cash: [], board: [], final: [] };
+      if (s.cfg.ai == null) s.cfg.ai = true;
       s.al = s.al || {}; for (const k of AL_SLOTS) { s.al[k] = Object.assign(alBlank(), s.al[k] || {}); if (s.al[k].status === 'loading') s.al[k].status = s.al[k].media.length ? 'ok' : ''; }
       s.rq = s.rq && s.rq.sig ? s.rq : { cash: [], board: [], final: [], sig: {}, turn: {} };
       if (!Array.isArray(s.seen)) s.seen = [];
@@ -1369,11 +1404,12 @@ function act(a, d) {
     case 'negOffer': if (v !== 'hi' && v !== 'lo') return false; b.offer[v] = -b.offer[v]; if (b.start === v) b.amt = b.offer[v]; return true;
     case 'invite': return makeInvite(String(d.v));
     case 'uninvite': return dropInvite(String(d.v));
-    case 'reset': { const n = mk(); n.v = S.v; n.q = S.q; n.seen = S.seen; n.cfg.topic = S.cfg.topic; n.al = S.al; n.inv = S.inv; S = n; rebuildSeen(); refillAll(); return true; }
+    case 'reset': { const n = mk(); n.v = S.v; n.q = S.q; n.seen = S.seen; n.cfg.topic = S.cfg.topic; n.al = S.al; n.inv = S.inv; n.own = S.own; n.aiHold = S.aiHold; n.cfg.ai = S.cfg.ai; S = n; rebuildSeen(); refillAll(); return true; }
     case 'qSkip': return skipQ(String(d.k));
     case 'qEdit': return editQ(d);
     case 'qDel': return delQ(String(d.k), String(d.v));
-    case 'qAdd': return addQ(String(d.k), d.text, d.g ? String(d.g) : '');
+    case 'qAdd': return addQ(String(d.k), d.text);
+    case 'aiToggle': return setAI(!(S.cfg.ai !== false));
     case 'qGen': for (const k of KINDS) generate(k, true); return true;
     case 'qHistory': rebuildSeen(true); S.gen.warn = ''; refillAll(); return true;
     case 'alReload': { const slot = String(v); if (!AL_SLOTS.includes(slot) || !S.al[slot] || !S.al[slot].user) return false; const u = S.al[slot].user, st = S.al[slot].site; S.al[slot] = Object.assign(alBlank(), { site: st, user: u }); alLoad(slot); return true; }
@@ -1556,12 +1592,14 @@ function stateFor(cl) {
     out.counts = { cash: S.q.cash.length, board: S.q.board.length, final: S.q.final.length };
     const al = k => qlist(k, curKey(k));
     out.acount = { cash: al('cash').length, board: al('board').length, final: al('final').length };
-    out.next = { cash: al('cash')[1] || null, final: al('final')[1] || null };
+    const nxt = k => { const o = S.own[k].filter(x => x !== curQ(k)); if (o.length) return o[0]; const l = al(k); return curQ(k) === l[0] ? (l[1] || null) : (l[0] || null); };
+    out.next = { cash: nxt('cash'), final: nxt('final') };
+    out.own = { cash: S.own.cash, board: S.own.board, final: S.own.final };
     out.al = {};
     for (const k of AL_SLOTS) { const a = S.al[k] || alBlank(); out.al[k] = { site: a.site || 'anilist', user: a.user, status: a.status, err: a.err, count: (a.titles && a.titles.length) || a.media.length, story: a.story ? a.story.qa.length + a.story.board.length : 0, clues: a.media.reduce((t, m) => t + m.ch.filter(c => c.ds).length, 0), detail: a.detail, detailOf: Math.min(AL_DETAIL, a.media.length), sample: a.media.length }; }
     out.alSrc = { cash: roundSources('cash'), board: roundSources('board'), final: roundSources('final') };
     out.queue = { cash: S.q.cash.slice(0, 8), board: S.q.board.slice(0, 8), final: S.q.final.slice(0, 8) };
-    out.gen = { ai: GEN_ON, provider: genLabelNow(), working: Object.values(genBusy).some(Boolean), err: S.gen.err, warn: S.gen.warn, bankLeft: bankLeft() };
+    out.gen = { ai: GEN_ON, on: genActive(), held: S.aiHold.cash.length + S.aiHold.board.length + S.aiHold.final.length, provider: genLabelNow(), working: Object.values(genBusy).some(Boolean), err: S.gen.err, warn: S.gen.warn, bankLeft: bankLeft() };
     out.online = onlineInfo();
     out.inv = invInfo();
     out.cash = S.cash;
