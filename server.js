@@ -320,9 +320,14 @@ function bankLeft() {
     board: BANK_BOARD.filter(x => !seenSet.has(qKey(x[0]))).length
   };
 }
+/* quick-fire questions (cash builder, final chase) must be quick to read aloud; head-to-head ones may be long */
+const QA_MAX_WORDS = 16, QA_MAX_CHARS = 100;
+function shortQ(q) { q = String(q || '').trim(); return q.length <= QA_MAX_CHARS && q.split(/\s+/).length <= QA_MAX_WORDS; }
+function keepQA(it) { return !it || it.src === 'own' || it.edited || shortQ(it.q); }
+function shortTitle(t) { const x = String(t || '').split(/:\s+|\s+-\s+/)[0].trim(); return x.length >= 3 ? x : String(t || ''); }
 function bankNext(kind, ph) {
   const pool = kind === 'board' ? BANK_BOARD : BANK_QA;
-  const fresh = pool.filter(x => !seenSet.has(qKey(x[0])) && matches(x, ph));
+  const fresh = pool.filter(x => !seenSet.has(qKey(x[0])) && matches(x, ph) && (kind === 'board' || shortQ(x[0])));
   if (!fresh.length) return null;
   const x = fresh[Math.floor(Math.random() * fresh.length)];
   markSeen(x[0]);
@@ -333,7 +338,7 @@ function recycle(kind, qq) {
   const pool = kind === 'board' ? BANK_BOARD : BANK_QA;
   const queued = new Set();
   for (const [, , l] of allLists()) for (const it of l) queued.add(qKey(it.q));
-  const cands = pool.filter(x => !queued.has(qKey(x[0])));
+  const cands = pool.filter(x => !queued.has(qKey(x[0])) && (kind === 'board' || shortQ(x[0])));
   if (!cands.length) return;
   const x = cands[Math.floor(Math.random() * cands.length)];
   qq.push(kind === 'board' ? boardItem(x[0], x[1], x[2], x[3], '', 'bank') : qaItem(x[0], x[1], '', 'bank'));
@@ -341,8 +346,9 @@ function recycle(kind, qq) {
 }
 function refill(kind, gk) {
   gk = gk || '';
-  if (gk === 'r') return refillRound(kind);
+  if (gk === 'r') { if (kind !== 'board') { const rq = S.rq[kind]; for (let i = rq.length - 1; i >= 1; i--) if (!keepQA(rq[i])) rq.splice(i, 1); } return refillRound(kind); }
   const qq = qlist(kind, gk), ph = filterFor(gk);
+  if (kind !== 'board') for (let i = qq.length - 1; i >= 1; i--) if (!keepQA(qq[i])) { unSeen(qq[i].q); qq.splice(i, 1); }
   const target = gk ? GTARGET[kind] : TARGET[kind], low = gk ? GLOW[kind] : LOW[kind];
   while (qq.length < target) { const it = bankNext(kind, ph); if (!it) break; qq.push(it); }
   if (GEN_ON && qq.length < low) generate(kind, false, gk);
@@ -392,7 +398,7 @@ function editQ(d) {
   if (!f) return false;
   const it = f.it, k = f.k;
   const x = String(d.x), val = clip(d.v, 300).trim();
-  if (x === 'q') { if (!val) return false; it.q = val; markSeen(val); }
+  if (x === 'q') { if (!val) return false; it.q = val; markSeen(val); it.edited = 1; }
   else if (x === 'a' && k !== 'board') { if (!val) return false; it.a = val; }
   else if (k === 'board' && /^ch[0-2]$/.test(x)) { if (!val) return false; it.ch[Number(x[2])] = val; }
   else if (k === 'board' && x === 'c') { const n = parseInt(d.v, 10); if (!(n >= 0 && n <= 2)) return false; it.c = n; }
@@ -738,12 +744,24 @@ const AL_TEMPLATES = [
   { w: 1, f: m => m.ssn && m.y && SEASON[m.ssn] && { q: 'In which season of ' + m.y + ' did ' + m.t + ' premiere?', a: SEASON[m.ssn], w: shuffle(Object.values(SEASON).filter(x => x !== SEASON[m.ssn])).slice(0, 2) } },
   { w: 1, f: m => m.dir && { q: 'Who directed ' + m.t + '?', a: m.dir, w: wrongs('director', m.dir) } },
   { w: 1, f: m => m.cr && { q: 'Who created the original work behind ' + m.t + '?', a: m.cr, w: wrongs('creator', m.cr, [m.dir]) } },
-  { w: 3, f: m => { const c = m.ch.filter(x => x.va && x.role !== 'BACKGROUND'); if (!c.length) return null; const x = rnd(c); return { q: 'Who is the Japanese voice of ' + x.n + ' in ' + m.t + '?', a: x.va, w: wrongs('va', x.va, m.ch.map(y => y.va)) }; } },
+  { w: 3, f: (m, kind) => { const c = m.ch.filter(x => x.va && x.role !== 'BACKGROUND'); if (!c.length) return null; const x = rnd(c); return { q: kind && kind !== 'board' ? 'Who voices ' + x.n + ' in Japanese?' : 'Who is the Japanese voice of ' + x.n + ' in ' + m.t + '?', a: x.va, w: wrongs('va', x.va, m.ch.map(y => y.va)) }; } },
   { w: 3, f: m => { const c = m.ch.filter(x => x.role === 'SUPPORTING'); if (!c.length) return null; const x = rnd(c); return { q: 'Which anime features the character ' + x.n + '?', a: m.t, w: wrongs('title', m.t) }; } },
   { w: 2, f: m => { if (!m.ch.length) return null; const x = rnd(m.ch); return { q: 'Which of these characters appears in ' + m.t + '?', a: x.n, w: wrongs('character', x.n, m.ch.map(y => y.n)), boardOnly: true }; } },
   /* about the story: who is this character, from their description */
-  { w: 12, story: true, f: m => {
+  { w: 12, story: true, f: (m, kind) => {
     const c = m.ch.filter(x => x.ds); if (!c.length) return null; const x = rnd(c);
+    if (kind && kind !== 'board') {
+      /* quick-fire: one short sentence */
+      /* quick-fire: the shortest sentence of the clue that keeps the question short */
+      const whole = (x.ds.match(/[^.!?]+[.!?]+/g) || [x.ds]).map(z => z.trim());
+      /* whole sentences, and the first clause of each (cut at a comma, "and", "but", "who" or "which") */
+      const parts = whole.concat(whole.map(z => { const c = z.split(/,\s|;\s|\s(?:and|but|who|which|while)\s/)[0].trim(); return c.length < z.length - 3 ? c.replace(/[,;:]$/, '') + '\u2026' : ''; }));
+      const sents = parts.filter(z => z && z.length >= 22 && /___|\b(he|she|his|her|they|their)\b/i.test(z));
+      const head = 'Who is this, from ' + shortTitle(m.t) + '? ';
+      const fit = sents.map(z => head + '"' + z + '"').filter(shortQ);
+      if (!fit.length) return null;
+      return { q: rnd(fit), a: x.n };
+    }
     const others = shuffle(m.ch.filter(y => y.n !== x.n).map(y => y.n));
     return { q: 'In ' + m.t + ', which character is this? "' + x.ds + '"', a: x.n, w: others.length >= 2 ? others.slice(0, 2) : wrongs('character', x.n, m.ch.map(y => y.n)) };
   } }
@@ -811,7 +829,7 @@ function alQuestion(slot, kind) {
   /* 1: a story question the generator wrote for this list (most of a round when a generator is set up) */
   const pool = (a.story && a.story[pk]) || [];
   if (pool.length && Math.random() < 0.8) {
-    for (let i = pool.length - 1; i >= 0; i--) if (seenSet.has(qKey(pool[i].q))) pool.splice(i, 1);
+    for (let i = pool.length - 1; i >= 0; i--) if (seenSet.has(qKey(pool[i].q)) || (pk === 'qa' && !keepQA(pool[i]))) pool.splice(i, 1);
     let idx = pool.findIndex(it => !isRecent(it.fk));
     if (idx < 0 && pool.length && !(a.media.length && seriesOf(a).size > RECENT_N)) idx = 0;  /* a list with very few series can repeat */
     if (idx >= 0) {
@@ -833,9 +851,10 @@ function alQuestion(slot, kind) {
   }
   /* 3: from the list data: who-is-this character clues, voice actors, studios and so on */
   for (let tries = 0; tries < 80; tries++) {
-    const m = pickMedia(a), x = pickTemplate().f(m);
+    const m = pickMedia(a), x = pickTemplate().f(m, kind);
     if (!x || !x.a || (x.boardOnly && kind !== 'board')) continue;
     if (kind === 'board' && (!x.w || x.w.length < 2)) continue;
+    if (kind !== 'board' && !shortQ(x.q)) continue;
     if (seenSet.has(qKey(x.q))) continue;
     markSeen(x.q); noteSeries(fk(m));
     const note = alNote(slot, m.r && m.r !== m.t ? 'also known as ' + m.r : '');
@@ -891,11 +910,13 @@ function storyPrompt(pk, titles, n, avoid) {
   const head = 'You are writing questions for an anime quiz show. The contestant has watched these anime:\n' + list + '\n\n' +
     'Write ' + n + ' hard trivia questions about what happens IN these anime: story events, characters and their abilities, powers, Stands, quirks, techniques and weapons, relationships and family, places, teams and organisations, items, rules of the world, and memorable moments. Spread the questions evenly across the list: at most ' + Math.ceil(n / titles.length) + ' questions about any one anime.\n' +
     'Rules:\n' +
-    '- Every question must name its anime (or a main character, so it is clear which anime it is about). Example: "In JoJo\'s Bizarre Adventure: Golden Wind, what is the name of Giorno Giovanna\'s Stand?"\n' +
+    (pk === 'board'
+      ? '- Every question must name its anime (or a main character, so it is clear which anime it is about). Example: "In JoJo\'s Bizarre Adventure: Golden Wind, what is the name of Giorno Giovanna\'s Stand?"\n'
+      : '- Keep every question SHORT: at most 12 words, because it is read aloud against a 60-second clock. Name a character or a short form of the anime so it is clear which anime it is about, and get straight to the point. Examples: "What is Giorno Giovanna\'s Stand called?", "In Bleach, who leads the 11th Division?"\n') +
     '- Do NOT ask about studios, directors, creators, voice actors, release dates, episode counts or what the anime was adapted from.\n' +
     '- Ask about things a dedicated fan of that anime would know, not only the opening episode, but avoid tiny details nobody could remember.\n' +
     '- Only include a question if you are certain the answer is correct and unambiguous. Never guess.\n' +
-    '- Questions under 25 words.\n' +
+    (pk === 'board' ? '- Questions under 25 words.\n' : '') +
     '- Do not repeat or rephrase any of these questions that were already used:\n' + (avoid || '(none)') + '\n' +
     'Reply with only a JSON array and no other text, in this form:\n';
   return head + (pk === 'board'
@@ -971,7 +992,7 @@ function qaPrompt(n, topic, avoid) {
     '- Each question has exactly one short correct answer (1 to 6 words) that a host can check instantly.\n' +
     '- Aim for deep-cut knowledge that only real experts know: minor characters, names of techniques and items, studios and staff, episode and chapter details, release facts. Nothing a casual fan would know.\n' +
     '- Only include a question if you are certain the answer is correct and unambiguous. Never guess.\n' +
-    '- Questions under 25 words. No multiple choice and no "which of these".\n' +
+    '- Keep every question SHORT: at most 12 words. It is read aloud against a 60-second clock, so get straight to the point (for example "What is Byakuya Kuchiki\'s Zanpakuto called?"). No multiple choice and no "which of these".\n' +
     '- Do not repeat or rephrase any of these questions that were already used:\n' + (avoid || '(none)') + '\n' +
     'Reply with only a JSON array and no other text, in this form:\n' +
     '[{"q": "question", "a": "answer", "note": "one short sentence the host can use to double-check the answer"}]';
@@ -1080,6 +1101,7 @@ function toItem(kind, x) {
     return boardItem(q, r, w1, w2, note, 'ai');
   }
   if (typeof x.a !== 'string' || !x.a.trim()) return null;
+  if (!shortQ(q)) return null;
   return qaItem(q, x.a.trim().slice(0, 120), note, 'ai');
 }
 async function generate(kind, force, gk) {
