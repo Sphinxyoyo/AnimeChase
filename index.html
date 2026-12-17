@@ -444,6 +444,7 @@ button.choice{font:inherit;font-weight:700;color:inherit;text-align:left;cursor:
 .qgenre>h3{color:var(--violet)}
 
 /* ---------- AniList ---------- */
+.clockbtn.on{border-color:var(--good);color:var(--good)}
 .albox{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
 .albox input{width:9.5em;min-width:0}
 input.al.ok{border-color:var(--good)}
@@ -762,7 +763,7 @@ function hCash(){
   '<div class="hint">Correct adds '+money(S.cfg.perCorrect)+'. Shortcuts: F correct, J incorrect, Space start or pause.</div></section>'+
   '<section class="panel"><h3>TIMER</h3><div class="kpi js-timer'+(c.left<=10?' low':'')+'">'+clock(c.left)+'</div>'+
   '<h3>MONEY</h3><div class="kpi g">'+money(c.money)+'</div>'+
-  '<div class="row"><button class="btn pri" data-a="cashToggle"'+((c.done||c.left<=0)?' disabled':'')+'>'+(c.running?'Pause':(c.left<S.cfg.cashSecs?'Resume':'Start timer'))+'</button><button class="btn" data-a="cashReset">Reset round</button></div>'+
+  '<div class="row"><button class="btn pri" data-a="cashToggle"'+((c.done||c.left<=0)?' disabled':'')+'>'+(c.running?'Pause':(c.left<S.cfg.cashSecs?'Resume':'Start timer'))+'</button><button class="btn" data-a="cashReset">Reset round</button>'+clockBtn()+'</div>'+
   (c.done?'<div class="status">Time is up.</div>':'')+
   '<button class="btn gold" data-a="cashSave">Save '+money(c.money)+' to '+esc(p.n)+' and go to table</button></section></div></div>';
 }
@@ -815,7 +816,7 @@ function hFinal(){
   '<div class="hint">Player round: correct adds 1 to the players, incorrect moves on. Chaser round: correct adds 1 to the chaser, incorrect stops the clock for a push back. Shortcuts: F correct, J incorrect, Space start or pause.</div></section>'+
   '<section class="panel"><h3>TIMER</h3><div class="kpi js-timer'+(f.left<=10?' low':'')+'">'+clock(f.left)+'</div>'+
   '<div class="row"><div><h3>PLAYERS</h3><div class="kpi p">'+f.pc+'</div></div><div><h3>'+esc(String(S.chaser).toUpperCase())+'</h3><div class="kpi c">'+f.cc+'</div></div></div>'+
-  '<div class="row"><button class="btn pri" data-a="ftoggle"'+((!f.round||f.over||f.left<=0||f.push||f.rev)?' disabled':'')+'>'+(f.running?'Pause':(f.left<S.cfg.finalSecs?'Resume':'Start timer'))+'</button></div>'+
+  '<div class="row"><button class="btn pri" data-a="ftoggle"'+((!f.round||f.over||f.left<=0||f.push||f.rev)?' disabled':'')+'>'+(f.running?'Pause':(f.left<S.cfg.finalSecs?'Resume':'Start timer'))+'</button>'+clockBtn()+'</div>'+
   (status?'<div class="status">'+status+'</div>':'')+
   '<div class="status">Prize fund '+money(fund)+'</div>'+
   '<button class="btn gold" data-a="fsave">Back to table</button></section></div></div>';
@@ -1129,12 +1130,13 @@ function alInput(slot,idx,name){
   }
   return '<span class="albox">'+box('al','anilist','AniList')+box('mal','mal','MyAnimeList')+'</span>';
 }
+function clockBtn(){return '<button class="btn clockbtn'+(S.cfg.showClock?' on':'')+'" data-a="clockShow" aria-pressed="'+(S.cfg.showClock?'true':'false')+'">'+(S.cfg.showClock?'Contestants see the clock':'Clock hidden from contestants')+'</button>'}
 function siteLabel(site){return site==='mal'?'MyAnimeList':'AniList'}
 function alStatusText(a){
   if(!a||!a.user)return 'No list: general questions';
   if(a.status==='loading')return 'Loading '+a.user+'\u2026'+(a.count?' '+a.count+' anime so far':'');
   if(a.status==='error')return a.err||'Could not load';
-  if(a.status==='ok')return a.count+' anime loaded'+(a.detail<a.detailOf?', loading characters and staff '+a.detail+'/'+a.detailOf:'')+(a.err?' ('+a.err+')':'');
+  if(a.status==='ok')return a.count+' anime loaded'+(a.clues?', '+a.clues+' character clues':'')+(a.story?', '+a.story+' story questions ready':'')+(a.detail<a.detailOf?', loading characters and staff '+a.detail+'/'+a.detailOf:'')+(a.err?' ('+a.err+')':'');
   return '';
 }
 function alPanel(){

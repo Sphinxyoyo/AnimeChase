@@ -461,7 +461,7 @@ async function alQuery(query, variables) {
   throw new Error('AniList is busy, try again in a minute');
 }
 const AL_LIST_Q = 'query ($u: String) { MediaListCollection(userName: $u, type: ANIME, status_in: [COMPLETED, CURRENT, REPEATING, PAUSED]) { lists { entries { score status media { id title { romaji english } startDate { year } season seasonYear episodes format source studios(isMain: true) { nodes { name } } } } } } }';
-const AL_DETAIL_Q = 'query ($ids: [Int]) { Page(perPage: 25) { media(id_in: $ids, type: ANIME) { id staff(perPage: 12, sort: [RELEVANCE]) { edges { role node { name { full } } } } characters(perPage: 8, sort: [ROLE, RELEVANCE]) { edges { role node { name { full } } voiceActors(language: JAPANESE, sort: [RELEVANCE]) { name { full } } } } } } }';
+const AL_DETAIL_Q = 'query ($ids: [Int]) { Page(perPage: 25) { media(id_in: $ids, type: ANIME) { id staff(perPage: 12, sort: [RELEVANCE]) { edges { role node { name { full } } } } characters(perPage: 8, sort: [ROLE, RELEVANCE]) { edges { role node { name { full first last native alternative } description } voiceActors(language: JAPANESE, sort: [RELEVANCE]) { name { full } } } } } } }';
 function alSlotName(slot) { return slot === 'chaser' ? S.chaser : ((S.players[Number(slot.slice(1))] || {}).n || slot); }
 function alBlank() { return { site: 'anilist', user: '', status: '', err: '', media: [], detail: 0, at: 0 }; }
 function alSet(slot, user, site) {
@@ -483,7 +483,7 @@ function alSet(slot, user, site) {
 }
 function siteName(site) { return site === 'mal' ? 'MyAnimeList' : 'AniList'; }
 const AL_MEDIA_FIELDS = 'id idMal title { romaji english } startDate { year } season seasonYear episodes format source studios(isMain: true) { nodes { name } }';
-const AL_DETAIL_FIELDS = 'staff(perPage: 12, sort: [RELEVANCE]) { edges { role node { name { full } } } } characters(perPage: 8, sort: [ROLE, RELEVANCE]) { edges { role node { name { full } } voiceActors(language: JAPANESE, sort: [RELEVANCE]) { name { full } } } }';
+const AL_DETAIL_FIELDS = 'staff(perPage: 12, sort: [RELEVANCE]) { edges { role node { name { full } } } } characters(perPage: 8, sort: [ROLE, RELEVANCE]) { edges { role node { name { full first last native alternative } description } voiceActors(language: JAPANESE, sort: [RELEVANCE]) { name { full } } } }';
 const AL_BY_MAL_Q = 'query ($ids: [Int]) { Page(perPage: 25) { media(idMal_in: $ids, type: ANIME) { ' + AL_MEDIA_FIELDS + ' ' + AL_DETAIL_FIELDS + ' } } }';
 function compactMedia(m) {
   const t = (m.title && (m.title.english || m.title.romaji)) || '';
@@ -500,11 +500,43 @@ function applyDetail(m, x) {
   const pick = re => { const s = staff.find(e => re.test(String(e.role || ''))); return s && s.node && s.node.name ? s.node.name.full : ''; };
   m.dir = pick(/^Director$/i) || pick(/^Chief Director$/i);
   m.cr = pick(/^Original Creator/i) || pick(/^Original Story/i);
-  m.ch = ((x.characters || {}).edges || []).map(e => ({
-    n: e.node && e.node.name ? e.node.name.full : '', role: e.role || '',
-    va: ((e.voiceActors || [])[0] || {}).name ? e.voiceActors[0].name.full : ''
-  })).filter(c => c.n);
+  m.ch = ((x.characters || {}).edges || []).map((e, k) => {
+    const nm = (e.node && e.node.name) || {};
+    const c = { n: nm.full || '', role: e.role || '', va: ((e.voiceActors || [])[0] || {}).name ? e.voiceActors[0].name.full : '' };
+    if (c.n && k < 6 && e.role !== 'BACKGROUND') { const ds = charClue(e.node.description, nm); if (ds) c.ds = ds; }
+    return c;
+  }).filter(c => c.n);
   m.d = 1;
+}
+/* a short, name-free clue from a character's AniList description ("Which character is this?") */
+function charClue(desc, nm) {
+  let t = String(desc || '');
+  if (!t) return '';
+  t = t.replace(/~!([\s\S]*?)!~/g, ' ')                 /* spoilers */
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')            /* links */
+    .split('\n').filter(l => !/^\s*(__|\*\*)?[A-Za-z][A-Za-z /()-]{0,24}:(__|\*\*)?\s/.test(l)).join(' ')   /* "Age: 16", "Height: 170cm" */
+    .replace(/(__|\*\*|~~)/g, '').replace(/(^|\s)_([^_]+)_(?=\s|[.,!?]|$)/g, '$1$2')
+    .replace(/\(Source:[^)]*\)/gi, ' ').replace(/Source:.*$/i, ' ')
+    .replace(/\s+/g, ' ').trim();
+  if (t.length < 50) return '';
+  const words = new Set();
+  for (const part of [nm.full, nm.first, nm.last, ...(Array.isArray(nm.alternative) ? nm.alternative : [])]) {
+    for (const w of String(part || '').split(/[\s"'“”.]+/)) if (w.length >= 3) words.add(w.toLowerCase());
+  }
+  if (!words.size) return '';
+  const esc = w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('\\b(' + [...words].map(esc).join('|') + ')(\'s)?\\b', 'gi');
+  t = t.replace(re, (m0, w, poss) => '___' + (poss || ''));
+  if (nm.native) t = t.split(nm.native).join('___');
+  /* whole sentences, about 1 to 2 of them */
+  const sent = t.match(/[^.!?]+[.!?]+(\s|$)/g) || [t];
+  let out = '';
+  for (const x of sent) { if ((out + x).length > 230) break; out += x; if (out.length >= 90) break; }
+  out = out.trim();
+  if (out.length < 50 || (out.match(/___/g) || []).length > 4) return '';
+  if (!/___|\b(he|she|his|her|they|their)\b/i.test(out)) return '';
+  return out;
 }
 /* AniList: the list itself, then characters and staff */
 async function anilistList(user) {
@@ -604,7 +636,7 @@ async function alLoad(slot) {
       if (list === null || !mine()) return;
       if (!list.length) throw new Error('no watched anime on this list yet');
       Object.assign(S.al[slot], { media: list, status: 'ok', at: Date.now(), detail: list.filter(m => m.d).length });
-      roundsChanged(); commit();
+      roundsChanged(); commit(); storySoon(slot);
       return;
     }
     const list = await anilistList(user);
@@ -620,6 +652,7 @@ async function alLoad(slot) {
       S.al[slot].detail = Math.min(ids.length, i + 25);
       commit();
     }
+    storySoon(slot);
   } catch (e) {
     if (!mine()) return;
     S.al[slot].status = S.al[slot].media.length ? 'ok' : 'error';
@@ -676,34 +709,137 @@ function wrongs(field, right, avoid) {
 }
 function nearNum(n, steps) { return shuffle(steps.map(d => n + d).filter(x => x > 0 && x !== n)).slice(0, 2); }
 const AL_TEMPLATES = [
-  { w: 3, f: m => m.st && { q: 'Which studio animated ' + m.t + '?', a: m.st, w: wrongs('studio', m.st) } },
-  { w: 2, f: m => m.y && { q: 'In what year did ' + m.t + ' first come out?', a: String(m.y), w: nearNum(m.y, [-3, -2, -1, 1, 2, 3]).map(String) } },
-  { w: 2, f: m => m.ep > 1 && /TV|ONA/.test(m.fmt) && { q: 'How many episodes does ' + m.t + ' have?', a: String(m.ep), w: nearNum(m.ep, m.ep > 20 ? [-2, -1, 1, 2, 12, -12] : [-2, -1, 1, 2, 12]).map(String) } },
-  { w: 2, f: m => m.src && SRC[m.src] && { q: 'What is ' + m.t + ' adapted from?', a: SRC[m.src], w: shuffle(Object.values(SRC).filter(x => x !== SRC[m.src])).slice(0, 2) } },
+  { w: 2, f: m => m.st && { q: 'Which studio animated ' + m.t + '?', a: m.st, w: wrongs('studio', m.st) } },
+  { w: 1, f: m => m.y && { q: 'In what year did ' + m.t + ' first come out?', a: String(m.y), w: nearNum(m.y, [-3, -2, -1, 1, 2, 3]).map(String) } },
+  { w: 1, f: m => m.ep > 1 && /TV|ONA/.test(m.fmt) && { q: 'How many episodes does ' + m.t + ' have?', a: String(m.ep), w: nearNum(m.ep, m.ep > 20 ? [-2, -1, 1, 2, 12, -12] : [-2, -1, 1, 2, 12]).map(String) } },
+  { w: 1, f: m => m.src && SRC[m.src] && { q: 'What is ' + m.t + ' adapted from?', a: SRC[m.src], w: shuffle(Object.values(SRC).filter(x => x !== SRC[m.src])).slice(0, 2) } },
   { w: 1, f: m => m.ssn && m.y && SEASON[m.ssn] && { q: 'In which season of ' + m.y + ' did ' + m.t + ' premiere?', a: SEASON[m.ssn], w: shuffle(Object.values(SEASON).filter(x => x !== SEASON[m.ssn])).slice(0, 2) } },
-  { w: 3, f: m => m.dir && { q: 'Who directed ' + m.t + '?', a: m.dir, w: wrongs('director', m.dir) } },
-  { w: 2, f: m => m.cr && { q: 'Who created the original work behind ' + m.t + '?', a: m.cr, w: wrongs('creator', m.cr, [m.dir]) } },
-  { w: 4, f: m => { const c = m.ch.filter(x => x.va && x.role !== 'BACKGROUND'); if (!c.length) return null; const x = rnd(c); return { q: 'Who is the Japanese voice of ' + x.n + ' in ' + m.t + '?', a: x.va, w: wrongs('va', x.va, m.ch.map(y => y.va)) }; } },
+  { w: 1, f: m => m.dir && { q: 'Who directed ' + m.t + '?', a: m.dir, w: wrongs('director', m.dir) } },
+  { w: 1, f: m => m.cr && { q: 'Who created the original work behind ' + m.t + '?', a: m.cr, w: wrongs('creator', m.cr, [m.dir]) } },
+  { w: 3, f: m => { const c = m.ch.filter(x => x.va && x.role !== 'BACKGROUND'); if (!c.length) return null; const x = rnd(c); return { q: 'Who is the Japanese voice of ' + x.n + ' in ' + m.t + '?', a: x.va, w: wrongs('va', x.va, m.ch.map(y => y.va)) }; } },
   { w: 3, f: m => { const c = m.ch.filter(x => x.role === 'SUPPORTING'); if (!c.length) return null; const x = rnd(c); return { q: 'Which anime features the character ' + x.n + '?', a: m.t, w: wrongs('title', m.t) }; } },
-  { w: 2, f: m => { if (!m.ch.length) return null; const x = rnd(m.ch); return { q: 'Which of these characters appears in ' + m.t + '?', a: x.n, w: wrongs('character', x.n, m.ch.map(y => y.n)), boardOnly: true }; } }
+  { w: 2, f: m => { if (!m.ch.length) return null; const x = rnd(m.ch); return { q: 'Which of these characters appears in ' + m.t + '?', a: x.n, w: wrongs('character', x.n, m.ch.map(y => y.n)), boardOnly: true }; } },
+  /* about the story: who is this character, from their description */
+  { w: 8, story: true, f: m => {
+    const c = m.ch.filter(x => x.ds); if (!c.length) return null; const x = rnd(c);
+    const others = shuffle(m.ch.filter(y => y.n !== x.n).map(y => y.n));
+    return { q: 'In ' + m.t + ', which character is this? "' + x.ds + '"', a: x.n, w: others.length >= 2 ? others.slice(0, 2) : wrongs('character', x.n, m.ch.map(y => y.n)) };
+  } }
 ];
 const AL_WSUM = AL_TEMPLATES.reduce((t, x) => t + x.w, 0);
 function pickTemplate() { let r = Math.random() * AL_WSUM; for (const t of AL_TEMPLATES) { if ((r -= t.w) < 0) return t; } return AL_TEMPLATES[0]; }
+const RQ_AHEAD = 4;  /* questions prepared ahead in a list round, so newly written story questions join quickly */
+function listPhrases(a) {
+  if (a._ph && a._ph.at === a.at && a._ph.n === a.media.length) return a._ph.v;
+  const v = new Set();
+  for (const m of a.media) {
+    for (const t of [m.t, m.r]) { const k = qKey(String(t || '').split(/[:(]/)[0]); if (k.length >= 4) v.add(k); }
+    for (const c of m.ch) { const k = qKey(c.n); if (k.length >= 5 && k.includes(' ')) v.add(k); }
+  }
+  Object.defineProperty(a, '_ph', { value: { at: a.at, n: a.media.length, v: [...v] }, enumerable: false, configurable: true, writable: true });
+  return a._ph.v;
+}
+function alNote(slot, extra) { const a = S.al[slot]; return 'From ' + alSlotName(slot) + "'s " + siteName(a.site) + ' (' + a.user + ')' + (extra ? ' · ' + extra : ''); }
 function alQuestion(slot, kind) {
   const a = S.al[slot];
   if (!alReady(slot)) return null;
+  const pk = kind === 'board' ? 'board' : 'qa';
+  /* 1: a story question the generator wrote for this list */
+  const pool = (a.story && a.story[pk]) || [];
+  if (pool.length && Math.random() < 0.75) {
+    while (pool.length) {
+      const it = pool.shift();
+      if (seenSet.has(qKey(it.q))) continue;
+      markSeen(it.q); it.al = slot; it.id = newId();
+      storySoon(slot);
+      return it;
+    }
+  }
+  storySoon(slot);
+  /* 2: a built-in question that mentions something on this list */
+  if (Math.random() < 0.3) {
+    const b = bankNext(kind === 'board' ? 'board' : 'qa', listPhrases(a));
+    if (b) { b.note = alNote(slot, 'built-in question about an anime on this list'); b.al = slot; return b; }
+  }
+  /* 3: from the list data: who-is-this character clues, voice actors, studios and so on */
   for (let tries = 0; tries < 80; tries++) {
     const m = rnd(a.media), x = pickTemplate().f(m);
     if (!x || !x.a || (x.boardOnly && kind !== 'board')) continue;
     if (kind === 'board' && (!x.w || x.w.length < 2)) continue;
     if (seenSet.has(qKey(x.q))) continue;
     markSeen(x.q);
-    const note = 'From ' + alSlotName(slot) + "'s " + siteName(a.site) + ' (' + a.user + ')' + (m.r && m.r !== m.t ? ' · also known as ' + m.r : '');
+    const note = alNote(slot, m.r && m.r !== m.t ? 'also known as ' + m.r : '');
     const it = kind === 'board' ? boardItem(x.q, x.a, x.w[0], x.w[1], note, 'anilist') : qaItem(x.q, x.a, note, 'anilist');
     it.al = slot;
     return it;
   }
   return null;
+}
+
+/* ---------- story questions written by the generator, per list ---------- */
+const STORY_LOW = { qa: 6, board: 4 }, STORY_N = { qa: 15, board: 8 };
+const storyBusy = {};
+let storyChain = Promise.resolve();
+function storySoon(slot) {
+  if (!GEN_ON || !alReady(slot)) return;
+  const a = S.al[slot];
+  a.story = a.story || { qa: [], board: [] };
+  for (const pk of ['qa', 'board']) {
+    const key = slot + '|' + pk;
+    if (storyBusy[key] || a.story[pk].length >= STORY_LOW[pk]) continue;
+    storyBusy[key] = true;
+    storyChain = storyChain.then(() => writeStory(slot, pk)).catch(() => { }).then(() => { storyBusy[key] = false; });
+  }
+}
+function storyTitles(a) {
+  const top = a.media.slice(0, 40), rest = a.media.slice(40);
+  const pick = shuffle(top.slice()).slice(0, 5).concat(shuffle(rest.slice()).slice(0, 3));
+  return pick.length ? pick : shuffle(a.media.slice()).slice(0, 8);
+}
+function storyPrompt(pk, titles, n, avoid) {
+  const list = titles.map((m, k) => (k + 1) + '. ' + m.t + (m.r && m.r !== m.t ? ' (also known as ' + m.r + ')' : '')).join('\n');
+  const head = 'You are writing questions for an anime quiz show. The contestant has watched these anime:\n' + list + '\n\n' +
+    'Write ' + n + ' hard trivia questions about what happens IN these anime: story events, characters and their abilities, powers, Stands, quirks, techniques and weapons, relationships and family, places, teams and organisations, items, rules of the world, and memorable moments. Spread the questions across the list.\n' +
+    'Rules:\n' +
+    '- Every question must name its anime (or a main character, so it is clear which anime it is about). Example: "In JoJo\'s Bizarre Adventure: Golden Wind, what is the name of Giorno Giovanna\'s Stand?"\n' +
+    '- Do NOT ask about studios, directors, creators, voice actors, release dates, episode counts or what the anime was adapted from.\n' +
+    '- Ask about things a dedicated fan of that anime would know, not only the opening episode, but avoid tiny details nobody could remember.\n' +
+    '- Only include a question if you are certain the answer is correct and unambiguous. Never guess.\n' +
+    '- Questions under 25 words.\n' +
+    '- Do not repeat or rephrase any of these questions that were already used:\n' + (avoid || '(none)') + '\n' +
+    'Reply with only a JSON array and no other text, in this form:\n';
+  return head + (pk === 'board'
+    ? '[{"anime": "the title from the list", "q": "question", "correct": "right option", "wrong": ["wrong option", "wrong option"], "note": "one short sentence the host can use to double-check the answer"}]\nThe two wrong options must be plausible, of the same kind as the right one (for example other characters or Stands from the same anime), and definitely wrong. Options under 6 words.'
+    : '[{"anime": "the title from the list", "q": "question", "a": "short answer", "note": "one short sentence the host can use to double-check the answer"}]\nNo multiple choice.');
+}
+async function writeStory(slot, pk) {
+  const a = S.al[slot];
+  if (!GEN_ON || !alReady(slot) || Date.now() < genBackoff) return;
+  const user = a.user, site = a.site;
+  const titles = storyTitles(a);
+  const avoid = S.seen.slice(-80).join('\n');
+  try {
+    const list = extractJson(await callModel(storyPrompt(pk, titles, STORY_N[pk], avoid)));
+    const now = S.al[slot];
+    if (!now || now.user !== user || now.site !== site) return;
+    now.story = now.story || { qa: [], board: [] };
+    const queued = new Set(now.story[pk].map(x => qKey(x.q)));
+    let added = 0;
+    for (const x of Array.isArray(list) ? list : []) {
+      const it = toItem(pk === 'board' ? 'board' : 'cash', x);
+      if (!it || seenSet.has(qKey(it.q)) || queued.has(qKey(it.q))) continue;
+      const an = typeof x.anime === 'string' ? x.anime.trim().slice(0, 120) : '';
+      const m = an && titles.find(t => qKey(t.t) === qKey(an) || qKey(t.r) === qKey(an));
+      it.note = alNote(slot, 'story question about ' + (m ? m.t : an || 'an anime on this list') + ', written by ' + (PROVIDER === 'gemini' ? 'Gemini' : 'Claude') + ' (check the answer)') + (it.note ? ' · ' + it.note : '');
+      it.story = 1;
+      queued.add(qKey(it.q)); now.story[pk].push(it); added++;
+    }
+    if (added) { S.gen.err = ''; commit(); }
+  } catch (e) {
+    S.gen.err = 'Story questions: ' + String((e && e.message) || e).slice(0, 160) + '. It will try again in a minute.';
+    genBackoff = Date.now() + 60000;
+    commit();
+  }
 }
 /* the round queue mixes the lists in turn */
 function refillRound(kind) {
@@ -712,13 +848,16 @@ function refillRound(kind) {
   if (S.rq.sig[kind] !== sig) {
     /* the question on screen stays only if it still belongs to this round's lists */
     const keep = qq.length && S.phase === kind && src.includes(qq[0].al) ? qq.slice(0, 1) : [];
-    qq.slice(keep.length).forEach(it => { if (it.src === 'anilist' || it.src === 'bank') unSeen(it.q); });
+    qq.slice(keep.length).forEach(it => {
+      if (it.story && it.al && S.al[it.al] && S.al[it.al].story) { unSeen(it.q); S.al[it.al].story[it.ch ? 'board' : 'qa'].unshift(it); }
+      else if (it.src === 'anilist' || it.src === 'bank') unSeen(it.q);
+    });
     qq.length = 0; qq.push(...keep);
     S.rq.sig[kind] = sig; S.rq.turn[kind] = 0;
   }
   if (!src.length) return;
   let misses = 0;
-  while (qq.length < 10 && misses < src.length) {
+  while (qq.length < RQ_AHEAD && misses < src.length) {
     const slot = src[S.rq.turn[kind]++ % src.length];
     const it = alQuestion(slot, kind);
     if (it) { qq.push(it); misses = 0; } else misses++;
@@ -1055,6 +1194,7 @@ function act(a, d) {
     case 'finalStart': S.final = mkFinal(S); S.phase = 'final'; refill('final', curKey('final')); return true;
 
     /* cash builder */
+    case 'clockShow': S.cfg.showClock = !S.cfg.showClock; return true;
     case 'cashToggle': if (!c.done && c.left > 0) { c.running = !c.running; return true; } return false;
     case 'cashOk': case 'cashBad':
       if (!c.running || c.rev || c.done) return false;
@@ -1224,7 +1364,7 @@ function stateFor(cl) {
     out.acount = { cash: al('cash').length, board: al('board').length, final: al('final').length };
     out.next = { cash: al('cash')[1] || null, final: al('final')[1] || null };
     out.al = {};
-    for (const k of AL_SLOTS) { const a = S.al[k] || alBlank(); out.al[k] = { site: a.site || 'anilist', user: a.user, status: a.status, err: a.err, count: a.media.length, detail: a.detail, detailOf: Math.min(AL_DETAIL, a.media.length) }; }
+    for (const k of AL_SLOTS) { const a = S.al[k] || alBlank(); out.al[k] = { site: a.site || 'anilist', user: a.user, status: a.status, err: a.err, count: a.media.length, story: a.story ? a.story.qa.length + a.story.board.length : 0, clues: a.media.reduce((t, m) => t + m.ch.filter(c => c.ds).length, 0), detail: a.detail, detailOf: Math.min(AL_DETAIL, a.media.length) }; }
     out.alSrc = { cash: roundSources('cash'), board: roundSources('board'), final: roundSources('final') };
     out.queue = { cash: S.q.cash.slice(0, 8), board: S.q.board.slice(0, 8), final: S.q.final.slice(0, 8) };
     out.gen = { ai: GEN_ON, provider: GEN_LABEL, working: Object.values(genBusy).some(Boolean), err: S.gen.err, warn: S.gen.warn, bankLeft: bankLeft() };
