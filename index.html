@@ -1136,7 +1136,7 @@ function alStatusText(a){
   if(!a||!a.user)return 'No list: general questions';
   if(a.status==='loading')return 'Loading '+a.user+'\u2026'+(a.count?' '+a.count+' anime so far':'');
   if(a.status==='error')return a.err||'Could not load';
-  if(a.status==='ok')return a.count+' anime loaded'+(a.clues?', '+a.clues+' character clues':'')+(a.story?', '+a.story+' story questions ready':'')+(a.detail<a.detailOf?', loading characters and staff '+a.detail+'/'+a.detailOf:'')+(a.err?' ('+a.err+')':'');
+  if(a.status==='ok')return a.count+' anime loaded'+(a.sample&&a.sample<a.count?' (characters and staff for a random '+a.sample+')':'')+(a.clues?', '+a.clues+' character clues':'')+(a.story?', '+a.story+' story questions ready':'')+(a.detail<a.detailOf?', loading characters and staff '+a.detail+'/'+a.detailOf:'')+(a.err?' ('+a.err+')':'');
   return '';
 }
 function alPanel(){

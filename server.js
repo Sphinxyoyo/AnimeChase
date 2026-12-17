@@ -222,16 +222,34 @@ const API_BASE = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com')
 const API_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
-/* which generator writes new questions: Gemini (free tier) if its key is set, otherwise Claude; QUESTION_GENERATOR can force one */
-const PROVIDER = (() => {
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest';
+const GROQ_KEY = process.env.GROQ_API_KEY || '';
+const GROQ_BASE = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
+const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+/* which generators write new questions, in order: Gemini, then Claude, then Groq (only those with a key).
+   QUESTION_GENERATOR puts one first. When one hits its limit it rests and the next takes over. */
+const PROVIDERS = (() => {
+  const have = { gemini: !!GEMINI_KEY, claude: !!API_KEY, groq: !!GROQ_KEY };
+  const order = ['gemini', 'claude', 'groq'];
   const want = String(process.env.QUESTION_GENERATOR || '').toLowerCase();
-  if (want === 'claude' && API_KEY) return 'claude';
-  if (want === 'gemini' && GEMINI_KEY) return 'gemini';
-  return GEMINI_KEY ? 'gemini' : API_KEY ? 'claude' : '';
+  if (have[want]) order.unshift(want);
+  return [...new Set(order)].filter(x => have[x]);
 })();
-const GEN_ON = !!PROVIDER;
-const GEN_LABEL = PROVIDER === 'gemini' ? 'Gemini (' + GEMINI_MODEL + ')' : PROVIDER === 'claude' ? 'Claude (' + API_MODEL + ')' : '';
+const PROVIDER = PROVIDERS[0] || '';
+const PROV_NAME = { gemini: 'Gemini', claude: 'Claude', groq: 'Groq' };
+const PROV_MODEL = { gemini: GEMINI_MODEL, claude: API_MODEL, groq: GROQ_MODEL };
+const provRest = {};   /* provider -> time it can be tried again */
+const provWhy = {};
+const GEN_ON = PROVIDERS.length > 0;
+const GEN_LABEL = PROVIDERS.map(x => PROV_NAME[x] + ' (' + PROV_MODEL[x] + ')').join(', then ');
+function genLabelNow() {
+  const now = Date.now();
+  return PROVIDERS.map(x => {
+    const rest = provRest[x] && provRest[x] > now;
+    const mins = rest ? Math.max(1, Math.ceil((provRest[x] - now) / 60000)) : 0;
+    return PROV_NAME[x] + ' (' + PROV_MODEL[x] + ')' + (rest ? ' resting for another ' + mins + ' min' + (provWhy[x] ? ' (' + provWhy[x] + ')' : '') : '');
+  }).join(', then ');
+}
 const KINDS = ['cash', 'board', 'final'];
 const TARGET = { cash: 24, board: 10, final: 24 };
 const LOW = { cash: 20, board: 8, final: 20 };
@@ -434,7 +452,8 @@ function setGenre(i, text) {
 const ANILIST_URL = process.env.ANILIST_URL || 'https://graphql.anilist.co';
 const AL_SLOTS = ['p0', 'p1', 'p2', 'p3', 'chaser'];
 const AL_GAP = Number(process.env.ANILIST_GAP_MS || 2200); /* AniList allows about 30 requests a minute */
-const AL_MAX = 150, AL_DETAIL = 100;
+/* every title on a list is kept (for story questions); a random 300 of them get full details (characters, staff) */
+const AL_MAX = 300, AL_DETAIL = 300, AL_TITLES = 3000;
 let alNext = 0;
 const alWait = ms => new Promise(r => setTimeout(r, ms));
 async function alQuery(query, variables) {
@@ -463,7 +482,7 @@ async function alQuery(query, variables) {
 const AL_LIST_Q = 'query ($u: String) { MediaListCollection(userName: $u, type: ANIME, status_in: [COMPLETED, CURRENT, REPEATING, PAUSED]) { lists { entries { score status media { id title { romaji english } startDate { year } season seasonYear episodes format source studios(isMain: true) { nodes { name } } } } } } }';
 const AL_DETAIL_Q = 'query ($ids: [Int]) { Page(perPage: 25) { media(id_in: $ids, type: ANIME) { id staff(perPage: 12, sort: [RELEVANCE]) { edges { role node { name { full } } } } characters(perPage: 8, sort: [ROLE, RELEVANCE]) { edges { role node { name { full first last native alternative } description } voiceActors(language: JAPANESE, sort: [RELEVANCE]) { name { full } } } } } } }';
 function alSlotName(slot) { return slot === 'chaser' ? S.chaser : ((S.players[Number(slot.slice(1))] || {}).n || slot); }
-function alBlank() { return { site: 'anilist', user: '', status: '', err: '', media: [], detail: 0, at: 0 }; }
+function alBlank() { return { site: 'anilist', user: '', status: '', err: '', media: [], titles: [], detail: 0, at: 0 }; }
 function alSet(slot, user, site) {
   if (!AL_SLOTS.includes(slot)) return false;
   site = site === 'mal' ? 'mal' : 'anilist';
@@ -543,16 +562,16 @@ async function anilistList(user) {
   const d = await alQuery(AL_LIST_Q, { u: user });
   const entries = [];
   for (const l of ((d.MediaListCollection || {}).lists || [])) for (const e of (l.entries || [])) entries.push(e);
-  entries.sort((a, b) => (b.status === 'COMPLETED') - (a.status === 'COMPLETED') || (b.score || 0) - (a.score || 0));
-  const seen = new Set(), list = [];
+  const seen = new Set(), all = [];
   for (const e of entries) {
     if (!e.media || seen.has(e.media.id)) continue;
     seen.add(e.media.id);
     const m = compactMedia(e.media);
-    if (m) list.push(m);
-    if (list.length >= AL_MAX) break;
+    if (m) all.push(m);
   }
-  return list;
+  /* no favourites first: everything in random order */
+  shuffle(all);
+  return { list: all.slice(0, AL_MAX), titles: all.slice(0, AL_TITLES).map(m => [m.t, m.r && m.r !== m.t ? m.r : '']) };
 }
 /* MyAnimeList: the list from MAL, the details from AniList by MAL number */
 const MAL_URL = (process.env.MAL_URL || 'https://myanimelist.net').replace(/\/$/, '');
@@ -587,7 +606,7 @@ async function malEntries(user) {
       if (status === 404) throw new Error('no MyAnimeList user with that name');
       if (status === 401) throw new Error('the MAL_CLIENT_ID setting was refused by MyAnimeList');
       if (status !== 200 || !j) throw new Error('MyAnimeList answered ' + status);
-      for (const e of (j.data || [])) out.push({ id: e.node && e.node.id, status: (e.list_status || {}).status, score: (e.list_status || {}).score || 0 });
+      for (const e of (j.data || [])) out.push({ id: e.node && e.node.id, t: String((e.node || {}).title || ''), status: (e.list_status || {}).status });
       url = j.paging && j.paging.next ? j.paging.next : '';
     }
   } else {
@@ -598,15 +617,17 @@ async function malEntries(user) {
         if (off) break;
         throw new Error('could not read this MyAnimeList list: check the username and that the list is public');
       }
-      for (const e of j) out.push({ id: e.anime_id, status: e.status, score: e.score || 0 });
+      for (const e of j) out.push({ id: e.anime_id, t: String(e.anime_title_eng && e.anime_title_eng !== '' ? e.anime_title_eng : e.anime_title || ''), r: String(e.anime_title || ''), status: e.status });
       if (j.length < 300) break;
     }
   }
-  return out.filter(e => e.id && MAL_STATUS_OK.has(e.status))
-    .sort((a, b) => (b.status === 2 || b.status === 'completed') - (a.status === 2 || a.status === 'completed') || b.score - a.score);
+  return shuffle(out.filter(e => e.id && MAL_STATUS_OK.has(e.status)));
 }
 async function malList(user, onPart) {
-  const ids = [...new Set((await malEntries(user)).map(e => Number(e.id)))].slice(0, AL_MAX);
+  const entries = await malEntries(user), seenIds = new Set(), titles = [];
+  for (const e of entries) { if (seenIds.has(e.id) || !e.t) continue; seenIds.add(e.id); titles.push([e.t.slice(0, 120), e.r && e.r !== e.t ? e.r.slice(0, 120) : '']); }
+  onPart.titles = titles.slice(0, AL_TITLES);
+  const ids = [...new Set(entries.map(e => Number(e.id)))].slice(0, AL_MAX);
   if (!ids.length) return [];
   const list = [];
   for (let i = 0; i < ids.length; i += 25) {
@@ -626,23 +647,24 @@ async function alLoad(slot) {
   pushHosts();
   try {
     if (site === 'mal') {
-      const list = await malList(user, (part, done, total) => {
+      const onPartFn = (part, done, total) => {
         if (!mine()) return false;
-        Object.assign(S.al[slot], { media: part.slice(), status: part.length ? 'ok' : 'loading', detail: part.filter(m => m.d).length, at: Date.now() });
+        Object.assign(S.al[slot], { media: part.slice(), titles: onPartFn.titles || [], status: part.length ? 'ok' : 'loading', detail: part.filter(m => m.d).length, at: Date.now() });
         if (part.length) roundsChanged();
         commit();
         return true;
-      });
+      };
+      const list = await malList(user, onPartFn);
       if (list === null || !mine()) return;
       if (!list.length) throw new Error('no watched anime on this list yet');
-      Object.assign(S.al[slot], { media: list, status: 'ok', at: Date.now(), detail: list.filter(m => m.d).length });
+      Object.assign(S.al[slot], { media: list, titles: onPartFn.titles || [], status: 'ok', at: Date.now(), detail: list.filter(m => m.d).length });
       roundsChanged(); commit(); storySoon(slot);
       return;
     }
-    const list = await anilistList(user);
+    const got = await anilistList(user), list = got.list;
     if (!mine()) return;
     if (!list.length) throw new Error('no watched anime on this list yet');
-    Object.assign(S.al[slot], { media: list, status: 'ok', at: Date.now(), detail: 0 });
+    Object.assign(S.al[slot], { media: list, titles: got.titles, status: 'ok', at: Date.now(), detail: 0 });
     roundsChanged(); commit();
     const ids = list.slice(0, AL_DETAIL).map(m => m.id);
     for (let i = 0; i < ids.length; i += 25) {
@@ -720,7 +742,7 @@ const AL_TEMPLATES = [
   { w: 3, f: m => { const c = m.ch.filter(x => x.role === 'SUPPORTING'); if (!c.length) return null; const x = rnd(c); return { q: 'Which anime features the character ' + x.n + '?', a: m.t, w: wrongs('title', m.t) }; } },
   { w: 2, f: m => { if (!m.ch.length) return null; const x = rnd(m.ch); return { q: 'Which of these characters appears in ' + m.t + '?', a: x.n, w: wrongs('character', x.n, m.ch.map(y => y.n)), boardOnly: true }; } },
   /* about the story: who is this character, from their description */
-  { w: 8, story: true, f: m => {
+  { w: 12, story: true, f: m => {
     const c = m.ch.filter(x => x.ds); if (!c.length) return null; const x = rnd(c);
     const others = shuffle(m.ch.filter(y => y.n !== x.n).map(y => y.n));
     return { q: 'In ' + m.t + ', which character is this? "' + x.ds + '"', a: x.n, w: others.length >= 2 ? others.slice(0, 2) : wrongs('character', x.n, m.ch.map(y => y.n)) };
@@ -728,6 +750,48 @@ const AL_TEMPLATES = [
 ];
 const AL_WSUM = AL_TEMPLATES.reduce((t, x) => t + x.w, 0);
 function pickTemplate() { let r = Math.random() * AL_WSUM; for (const t of AL_TEMPLATES) { if ((r -= t.w) < 0) return t; } return AL_TEMPLATES[0]; }
+/* ---------- variety: group seasons and movies of one series, and avoid repeating a series ---------- */
+function seriesKey(text) {
+  let t = String(text || '').toLowerCase();
+  t = t.split(/\s*:\s+|\s*[(\[]|\s+-\s+|\s+–\s+/)[0];
+  t = t.replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const drop = /^(season|part|cour|movie|film|the|final|ova|ona|special|specials|tv|series|\d+|\d+(st|nd|rd|th)|ii|iii|iv|v|vi|2nd|3rd|kanketsu|hen|shou|zoku|shin)$/;
+  const w = t.split(' ');
+  while (w.length > 1 && drop.test(w[w.length - 1])) w.pop();
+  return w.join(' ');
+}
+function fk(m) { if (!m.fk) Object.defineProperty(m, 'fk', { value: seriesKey(m.r || m.t), enumerable: false, configurable: true, writable: true }); return m.fk; }
+function seriesOf(a) {
+  if (a._sr && a._sr.at === a.at && a._sr.n === a.media.length) return a._sr.v;
+  const by = new Map();
+  for (const m of a.media) { const k = fk(m); if (!by.has(k)) by.set(k, []); by.get(k).push(m); }
+  Object.defineProperty(a, '_sr', { value: { at: a.at, n: a.media.length, v: by }, enumerable: false, configurable: true, writable: true });
+  return by;
+}
+const RECENT_N = 5;
+let recentSeries = [];
+function isRecent(k) { return !!k && recentSeries.includes(k); }
+function noteSeries(k) { if (!k) return; recentSeries.push(k); if (recentSeries.length > RECENT_N) recentSeries = recentSeries.slice(-RECENT_N); }
+/* which series a question is about, by the titles and character names on the lists */
+function seriesOfText(text) {
+  const hay = ' ' + qKey(text) + ' ';
+  for (const slot of AL_SLOTS) {
+    const a = S.al[slot]; if (!a || !a.media.length) continue;
+    for (const m of a.media) {
+      const t = qKey(String(m.t || '').split(/[:(]/)[0]), r = qKey(String(m.r || '').split(/[:(]/)[0]);
+      if ((t.length >= 4 && hay.includes(' ' + t + ' ')) || (r.length >= 4 && hay.includes(' ' + r + ' '))) return fk(m);
+      for (const c of m.ch) { const k = qKey(c.n); if (k.length >= 5 && k.includes(' ') && hay.includes(' ' + k + ' ')) return fk(m); }
+    }
+  }
+  return '';
+}
+/* a random anime from the list, one series at a time, skipping series used in the last few questions */
+function pickMedia(a) {
+  const by = seriesOf(a), keys = [...by.keys()];
+  const fresh = keys.filter(k => !isRecent(k));
+  const k = rnd(fresh.length ? fresh : keys);
+  return rnd(by.get(k));
+}
 const RQ_AHEAD = 4;  /* questions prepared ahead in a list round, so newly written story questions join quickly */
 function listPhrases(a) {
   if (a._ph && a._ph.at === a.at && a._ph.n === a.media.length) return a._ph.v;
@@ -744,30 +808,36 @@ function alQuestion(slot, kind) {
   const a = S.al[slot];
   if (!alReady(slot)) return null;
   const pk = kind === 'board' ? 'board' : 'qa';
-  /* 1: a story question the generator wrote for this list */
+  /* 1: a story question the generator wrote for this list (most of a round when a generator is set up) */
   const pool = (a.story && a.story[pk]) || [];
-  if (pool.length && Math.random() < 0.75) {
-    while (pool.length) {
-      const it = pool.shift();
-      if (seenSet.has(qKey(it.q))) continue;
-      markSeen(it.q); it.al = slot; it.id = newId();
+  if (pool.length && Math.random() < 0.8) {
+    for (let i = pool.length - 1; i >= 0; i--) if (seenSet.has(qKey(pool[i].q))) pool.splice(i, 1);
+    let idx = pool.findIndex(it => !isRecent(it.fk));
+    if (idx < 0 && pool.length && !(a.media.length && seriesOf(a).size > RECENT_N)) idx = 0;  /* a list with very few series can repeat */
+    if (idx >= 0) {
+      const it = pool.splice(idx, 1)[0];
+      markSeen(it.q); it.al = slot; it.id = newId(); noteSeries(it.fk);
       storySoon(slot);
       return it;
     }
   }
   storySoon(slot);
   /* 2: a built-in question that mentions something on this list */
-  if (Math.random() < 0.3) {
+  if (Math.random() < 0.2) {
     const b = bankNext(kind === 'board' ? 'board' : 'qa', listPhrases(a));
-    if (b) { b.note = alNote(slot, 'built-in question about an anime on this list'); b.al = slot; return b; }
+    if (b) {
+      const k = seriesOfText(b.q + ' ' + (b.a || ''));
+      if (isRecent(k)) unSeen(b.q);
+      else { b.note = alNote(slot, 'built-in question about an anime on this list'); b.al = slot; noteSeries(k); return b; }
+    }
   }
   /* 3: from the list data: who-is-this character clues, voice actors, studios and so on */
   for (let tries = 0; tries < 80; tries++) {
-    const m = rnd(a.media), x = pickTemplate().f(m);
+    const m = pickMedia(a), x = pickTemplate().f(m);
     if (!x || !x.a || (x.boardOnly && kind !== 'board')) continue;
     if (kind === 'board' && (!x.w || x.w.length < 2)) continue;
     if (seenSet.has(qKey(x.q))) continue;
-    markSeen(x.q);
+    markSeen(x.q); noteSeries(fk(m));
     const note = alNote(slot, m.r && m.r !== m.t ? 'also known as ' + m.r : '');
     const it = kind === 'board' ? boardItem(x.q, x.a, x.w[0], x.w[1], note, 'anilist') : qaItem(x.q, x.a, note, 'anilist');
     it.al = slot;
@@ -777,7 +847,7 @@ function alQuestion(slot, kind) {
 }
 
 /* ---------- story questions written by the generator, per list ---------- */
-const STORY_LOW = { qa: 6, board: 4 }, STORY_N = { qa: 15, board: 8 };
+const STORY_LOW = { qa: 12, board: 8 }, STORY_N = { qa: 20, board: 12 };
 const storyBusy = {};
 let storyChain = Promise.resolve();
 function storySoon(slot) {
@@ -791,15 +861,35 @@ function storySoon(slot) {
     storyChain = storyChain.then(() => writeStory(slot, pk)).catch(() => { }).then(() => { storyBusy[key] = false; });
   }
 }
+/* each batch covers 10 different series picked at random from the whole list (no favourites first);
+   a series comes round again only after every series on the list has had a turn */
+function titleSeries(a) {
+  const src = (a.titles && a.titles.length) ? a.titles.map(x => ({ t: x[0], r: x[1] || '' })) : a.media;
+  if (a._ts && a._ts.at === a.at && a._ts.n === src.length) return a._ts.v;
+  const by = new Map();
+  for (const m of src) { const k = fk(m); if (!by.has(k)) by.set(k, []); by.get(k).push(m); }
+  Object.defineProperty(a, '_ts', { value: { at: a.at, n: src.length, v: by }, enumerable: false, configurable: true, writable: true });
+  return by;
+}
 function storyTitles(a) {
-  const top = a.media.slice(0, 40), rest = a.media.slice(40);
-  const pick = shuffle(top.slice()).slice(0, 5).concat(shuffle(rest.slice()).slice(0, 3));
-  return pick.length ? pick : shuffle(a.media.slice()).slice(0, 8);
+  const by = titleSeries(a), keys = [...by.keys()];
+  if (!Array.isArray(a.storyDone)) a.storyDone = [];
+  const done = new Set(a.storyDone);
+  let left = keys.filter(k => !done.has(k));
+  if (!left.length) { a.storyDone = []; left = keys.slice(); }
+  let pick = shuffle(left.slice()).slice(0, 10);
+  if (pick.length < 10 && keys.length > pick.length) {
+    /* end of a round of the list: top up with random others */
+    const extra = shuffle(keys.filter(k => !pick.includes(k))).slice(0, 10 - pick.length);
+    a.storyDone = []; pick = pick.concat(extra);
+  }
+  a.storyDone.push(...pick);
+  return pick.map(k => rnd(by.get(k)));
 }
 function storyPrompt(pk, titles, n, avoid) {
   const list = titles.map((m, k) => (k + 1) + '. ' + m.t + (m.r && m.r !== m.t ? ' (also known as ' + m.r + ')' : '')).join('\n');
   const head = 'You are writing questions for an anime quiz show. The contestant has watched these anime:\n' + list + '\n\n' +
-    'Write ' + n + ' hard trivia questions about what happens IN these anime: story events, characters and their abilities, powers, Stands, quirks, techniques and weapons, relationships and family, places, teams and organisations, items, rules of the world, and memorable moments. Spread the questions across the list.\n' +
+    'Write ' + n + ' hard trivia questions about what happens IN these anime: story events, characters and their abilities, powers, Stands, quirks, techniques and weapons, relationships and family, places, teams and organisations, items, rules of the world, and memorable moments. Spread the questions evenly across the list: at most ' + Math.ceil(n / titles.length) + ' questions about any one anime.\n' +
     'Rules:\n' +
     '- Every question must name its anime (or a main character, so it is clear which anime it is about). Example: "In JoJo\'s Bizarre Adventure: Golden Wind, what is the name of Giorno Giovanna\'s Stand?"\n' +
     '- Do NOT ask about studios, directors, creators, voice actors, release dates, episode counts or what the anime was adapted from.\n' +
@@ -819,7 +909,8 @@ async function writeStory(slot, pk) {
   const titles = storyTitles(a);
   const avoid = S.seen.slice(-80).join('\n');
   try {
-    const list = extractJson(await callModel(storyPrompt(pk, titles, STORY_N[pk], avoid)));
+    const res = await callModel(storyPrompt(pk, titles, STORY_N[pk], avoid));
+    const list = extractJson(res.text);
     const now = S.al[slot];
     if (!now || now.user !== user || now.site !== site) return;
     now.story = now.story || { qa: [], board: [] };
@@ -830,10 +921,12 @@ async function writeStory(slot, pk) {
       if (!it || seenSet.has(qKey(it.q)) || queued.has(qKey(it.q))) continue;
       const an = typeof x.anime === 'string' ? x.anime.trim().slice(0, 120) : '';
       const m = an && titles.find(t => qKey(t.t) === qKey(an) || qKey(t.r) === qKey(an));
-      it.note = alNote(slot, 'story question about ' + (m ? m.t : an || 'an anime on this list') + ', written by ' + (PROVIDER === 'gemini' ? 'Gemini' : 'Claude') + ' (check the answer)') + (it.note ? ' · ' + it.note : '');
+      it.note = alNote(slot, 'story question about ' + (m ? m.t : an || 'an anime on this list') + ', written by ' + PROV_NAME[res.by] + ' (check the answer)') + (it.note ? ' · ' + it.note : '');
       it.story = 1;
+      it.fk = m ? fk(m) : seriesKey(an);
       queued.add(qKey(it.q)); now.story[pk].push(it); added++;
     }
+    shuffle(now.story[pk]);
     if (added) { S.gen.err = ''; commit(); }
   } catch (e) {
     S.gen.err = 'Story questions: ' + String((e && e.message) || e).slice(0, 160) + '. It will try again in a minute.';
@@ -906,7 +999,7 @@ async function callGemini(prompt) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       const msg = (j.error && j.error.message) || ('the API answered ' + r.status);
-      throw new Error(r.status === 429 ? 'the free Gemini limit was reached for now (' + msg.slice(0, 80) + ')' : msg);
+      const e = new Error(r.status === 429 ? 'the free Gemini limit was reached for now (' + msg.slice(0, 80) + ')' : msg); e.status = r.status; throw e;
     }
     const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
     const text = parts.filter(p => !p.thought).map(p => p.text || '').join('');
@@ -914,7 +1007,49 @@ async function callGemini(prompt) {
     return text;
   } finally { clearTimeout(tm); }
 }
-function callModel(prompt) { return PROVIDER === 'gemini' ? callGemini(prompt) : callClaude(prompt); }
+async function callGroq(prompt) {
+  const ctl = new AbortController();
+  const tm = setTimeout(() => ctl.abort(), 120000);
+  try {
+    const body = { model: GROQ_MODEL, messages: [{ role: 'user', content: prompt }], temperature: 1, max_completion_tokens: 8000 };
+    if (/gpt-oss|qwen3/i.test(GROQ_MODEL)) body.reasoning_effort = 'low';  /* thinking uses up the daily token allowance */
+    const r = await fetch(GROQ_BASE + '/chat/completions', {
+      method: 'POST', signal: ctl.signal,
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + GROQ_KEY },
+      body: JSON.stringify(body)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = (j.error && j.error.message) || ('the API answered ' + r.status);
+      const e = new Error(r.status === 429 ? 'the free Groq limit was reached for now (' + msg.slice(0, 80) + ')' : msg); e.status = r.status; throw e;
+    }
+    const text = (((j.choices || [])[0] || {}).message || {}).content || '';
+    if (!text) throw new Error('Groq sent back no text');
+    return text;
+  } finally { clearTimeout(tm); }
+}
+const CALLS = { gemini: callGemini, claude: callClaude, groq: callGroq };
+/* tries each generator in turn; a generator that hits its limit rests (10 minutes), one that errors rests 2 minutes */
+async function callModel(prompt) {
+  const errs = [];
+  for (const p of PROVIDERS) {
+    if (provRest[p] && provRest[p] > Date.now()) { errs.push(PROV_NAME[p] + ' is resting'); continue; }
+    try {
+      const text = await CALLS[p](prompt);
+      provRest[p] = 0; provWhy[p] = '';
+      return { text, by: p };
+    } catch (e) {
+      const msg = String((e && e.message) || e);
+      const limit = e && (e.status === 429 || e.status === 402) || /quota|limit|exhausted/i.test(msg);
+      provRest[p] = Date.now() + (limit ? 10 : 2) * 60000;
+      provWhy[p] = limit ? 'limit reached' : msg.slice(0, 60);
+      errs.push(PROV_NAME[p] + ': ' + msg.slice(0, 100));
+    }
+  }
+  const e = new Error(errs.join('; ') || 'no generator is set up');
+  e.allResting = true;
+  throw e;
+}
 async function callClaude(prompt) {
   const ctl = new AbortController();
   const tm = setTimeout(() => ctl.abort(), 120000);
@@ -957,7 +1092,8 @@ async function generate(kind, force, gk) {
   const avoid = S.seen.slice(-150).join('\n');
   const topic = topicOf(gk);
   try {
-    const list = extractJson(await callModel(kind === 'board' ? boardPrompt(n, topic, avoid) : qaPrompt(n, topic, avoid)));
+    const res = await callModel(kind === 'board' ? boardPrompt(n, topic, avoid) : qaPrompt(n, topic, avoid));
+    const list = extractJson(res.text);
     let added = 0;
     const l = qlist(kind, gk);
     for (const x of Array.isArray(list) ? list : []) {
@@ -1364,10 +1500,10 @@ function stateFor(cl) {
     out.acount = { cash: al('cash').length, board: al('board').length, final: al('final').length };
     out.next = { cash: al('cash')[1] || null, final: al('final')[1] || null };
     out.al = {};
-    for (const k of AL_SLOTS) { const a = S.al[k] || alBlank(); out.al[k] = { site: a.site || 'anilist', user: a.user, status: a.status, err: a.err, count: a.media.length, story: a.story ? a.story.qa.length + a.story.board.length : 0, clues: a.media.reduce((t, m) => t + m.ch.filter(c => c.ds).length, 0), detail: a.detail, detailOf: Math.min(AL_DETAIL, a.media.length) }; }
+    for (const k of AL_SLOTS) { const a = S.al[k] || alBlank(); out.al[k] = { site: a.site || 'anilist', user: a.user, status: a.status, err: a.err, count: (a.titles && a.titles.length) || a.media.length, story: a.story ? a.story.qa.length + a.story.board.length : 0, clues: a.media.reduce((t, m) => t + m.ch.filter(c => c.ds).length, 0), detail: a.detail, detailOf: Math.min(AL_DETAIL, a.media.length), sample: a.media.length }; }
     out.alSrc = { cash: roundSources('cash'), board: roundSources('board'), final: roundSources('final') };
     out.queue = { cash: S.q.cash.slice(0, 8), board: S.q.board.slice(0, 8), final: S.q.final.slice(0, 8) };
-    out.gen = { ai: GEN_ON, provider: GEN_LABEL, working: Object.values(genBusy).some(Boolean), err: S.gen.err, warn: S.gen.warn, bankLeft: bankLeft() };
+    out.gen = { ai: GEN_ON, provider: genLabelNow(), working: Object.values(genBusy).some(Boolean), err: S.gen.err, warn: S.gen.warn, bankLeft: bankLeft() };
     out.online = onlineInfo();
     out.inv = invInfo();
     out.cash = S.cash;
@@ -1650,5 +1786,5 @@ server.listen(PORT, '0.0.0.0', () => {
   }
   if (passwordGenerated) console.log('\n  Host password for this run: ' + HOST_PASSWORD + '\n  (set the HOST_PASSWORD environment variable to choose your own)\n');
   else console.log('\n  Host password: taken from HOST_PASSWORD\n');
-  console.log(GEN_ON ? '  Question generator: on, ' + GEN_LABEL + '\n' : '  Question generator: off (set GEMINI_API_KEY for the free Gemini tier, or ANTHROPIC_API_KEY)\n');
+  console.log(GEN_ON ? '  Question generator: on, ' + GEN_LABEL + '\n' : '  Question generator: off (set GEMINI_API_KEY or GROQ_API_KEY for a free generator, or ANTHROPIC_API_KEY)\n');
 });
