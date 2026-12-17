@@ -266,7 +266,7 @@ body.aud{background:#07061c}
 input,select,textarea{background:var(--ink);border:2px solid var(--line);border-radius:8px;padding:.5em .7em;min-width:0}
 input[type=number]{width:8.5em}
 textarea{width:100%;min-height:130px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}
-.prow{display:grid;grid-template-columns:auto minmax(120px,1fr) 9em 9em auto auto auto;gap:8px;align-items:center}
+.prow{display:grid;grid-template-columns:auto minmax(110px,1fr) 8em 8em minmax(8em,1fr) auto auto auto;gap:8px;align-items:center}
 @media (max-width:760px){.prow{grid-template-columns:1fr 1fr}}
 .qtext{font-size:clamp(18px,2.4vw,26px);font-weight:700;overflow-wrap:anywhere}
 .atext{font-family:var(--display);font-size:clamp(18px,2.6vw,28px);color:var(--good);overflow-wrap:anywhere}
@@ -410,6 +410,38 @@ button.choice{font:inherit;font-weight:700;color:inherit;text-align:left;cursor:
 .buzzer:active:not(:disabled){transform:translateY(10px);box-shadow:0 2px 0 #6e0a1c,0 6px 20px #ff4d6366}
 .buzzer.on{background:radial-gradient(circle at 50% 32%,#7fd6ff,#2f6bff 55%,#1636b0);border-color:#d6e6ff;box-shadow:0 12px 0 #0b2470,0 0 60px #2f6bffaa;font-size:clamp(28px,6vw,72px)}
 .buzzer:disabled{filter:grayscale(.8);opacity:.55;cursor:not-allowed;font-size:clamp(18px,3.6vw,40px)}
+
+/* ---------- predictions ---------- */
+.aud-wrap.voter{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:14px;padding-block:10px 24px}
+.aud-wrap.voter .frame{width:min(100%,calc(62dvh * 16 / 9))}
+#a-vote{width:min(100%,760px)}
+#a-vote:empty{display:none}
+.vpanel{background:var(--ink2);border:2px solid var(--line);border-radius:6px 18px 6px 18px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.vhead{font-family:var(--num);font-weight:700;letter-spacing:.16em;color:var(--pink);font-size:14px}
+.vbtns{display:grid;gap:8px}
+.vbtn{display:flex;align-items:center;gap:12px;text-align:left;padding:12px 14px;border-radius:6px 16px 6px 16px;border:3px solid var(--line);background:var(--panel);font-weight:700;font-size:18px;color:var(--fg);cursor:pointer;min-width:0;touch-action:manipulation}
+.vbtn b{font-family:var(--display);color:var(--gold);min-width:1.6em;text-align:center}
+.vbtn span{min-width:0;overflow-wrap:anywhere}
+.vbtn em{margin-left:auto;font-style:normal;font-family:var(--num);color:var(--gold)}
+.vbtn.mine{border-color:var(--pink);box-shadow:0 0 0 2px var(--pink),0 0 22px #ff6fb566}
+.vbtn.right{background:#14683f;border-color:var(--good)}
+.vbtn.wrong{border-color:var(--bad)}
+.vbtn:disabled{cursor:default}
+.vbtn:not(:disabled):hover{border-color:var(--pink)}
+.vst{color:var(--muted);font-weight:700}
+.vst.ok{color:var(--good)}.vst.bad{color:var(--bad)}
+.vscore{font-family:var(--num);font-weight:700;letter-spacing:.06em}
+.vscore b{color:var(--gold)}
+.a-c{position:relative;overflow:hidden}
+.a-c .vpct{margin-left:auto;font-style:normal;font-family:var(--num);font-weight:700;color:var(--gold);font-size:1.7cqw}
+.a-c.right .vpct,.a-c.pp .vpct{color:#fff}
+.a-c .vbar{position:absolute;left:0;bottom:0;height:.45cqw;background:var(--pink);transition:width .6s ease-out}
+.vpct.pop{animation:tile-pop .5s cubic-bezier(.2,.9,.3,1.5) both}
+.a-vlabel{font-family:var(--num);font-weight:700;letter-spacing:.2em;font-size:1.2cqw;color:var(--pink)}
+.a-vlabel.in{animation:tag-in .5s ease-out both}
+.choice .cpct{margin-left:auto;font-style:normal;font-family:var(--num);color:var(--gold)}
+.qgenre{border-top:2px solid var(--violet);padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.qgenre>h3{color:var(--violet)}
 </style>
 </head><body><div id="app"></div>
 <script>
@@ -444,7 +476,7 @@ function dTable(){
 function dCash(){
   var c=S.cash,p=S.players[S.sel];
   return '<section class="center">'+(p.img?'<div class="dav big">'+pic(p.img,'p'+S.sel)+'</div>':'')+'<div class="nm big-nm">'+esc(p.n)+'</div>'+
-  '<div class="timer js-timer'+(c.left<=10?' low':'')+'">'+clock(c.left)+'</div>'+
+  (hideClock()?'':'<div class="timer js-timer'+(c.left<=10?' low':'')+'">'+clock(c.left)+'</div>')+
   '<div class="amt huge">'+money(c.money)+'</div>'+
   '<div class="answerbox">'+(c.rev?'<div class="answer '+(c.rev.ok?'ok':'bad')+'">'+esc(c.rev.a)+'</div>':(c.done?'<div class="timesup">TIME!</div>':''))+'</div></section>';
 }
@@ -480,7 +512,8 @@ function qpanel(b){
   if(q&&b.shown.c){
     ch='<div class="choices">'+q.ch.map(function(t,i){
       var cls='choice'+chState(b,q,i)+(side&&b.mine===i&&!b.rev[side]?' mine':'');
-      var inner='<b>'+L[i]+'</b><span>'+esc(t)+'</span>';
+      var tl=b.votes&&b.votes.tally;
+      var inner='<b>'+L[i]+'</b><span>'+esc(t)+'</span>'+(tl?'<em class="cpct">'+pctOf(tl,i)+'%</em>':'');
       return canAns?'<button class="'+cls+' pickable" data-a="answer" data-v="'+i+'">'+inner+'</button>':'<div class="'+cls+'">'+inner+'</div>';
     }).join('')+'</div>';
   }
@@ -526,7 +559,7 @@ function dFinal(){
   else if(f.rev)banner='<div class="answer '+(f.rev.ok?'ok':'bad')+'">'+esc(f.rev.a)+'</div>';
   else if(f.rdone)banner='<div class="timesup">TIME!</div>';
   return '<section class="center"><div class="whos">'+names+'</div>'+
-  '<div class="timer mid js-timer'+(f.left<=10?' low':'')+'">'+clock(f.left)+'</div>'+buzzer+
+  (hideClock()?'':'<div class="timer mid js-timer'+(f.left<=10?' low':'')+'">'+clock(f.left)+'</div>')+buzzer+
   '<div class="cnts"><div class="cnt p"><span>PLAYERS</span><b>'+f.pc+'</b></div><div class="cnt c"><span>'+esc(String(S.chaser).toUpperCase())+'</span><b>'+f.cc+'</b></div></div>'+
   '<div class="lbl">PRIZE FUND '+money(fund)+'</div>'+
   '<div class="answerbox">'+banner+'</div></section>';
@@ -564,7 +597,7 @@ function aCash(){
   var c=S.cash,p=S.players[S.sel];
   return '<div class="a-cash">'+pod(p.n,'','',null,0,pic(p.img,'p'+S.sel))+
   '<div class="a-bank"><div class="a-k">BANK</div><div class="a-money'+inC('money|'+c.money)+'">'+money(c.money)+'</div></div>'+
-  '<div class="a-clock js-timer'+(c.left<=10?' low':'')+'">'+clock(c.left)+'</div></div>';
+  (hideClock()?'<div></div>':'<div class="a-clock js-timer'+(c.left<=10?' low':'')+'">'+clock(c.left)+'</div>')+'</div>';
 }
 function aCashBottom(){
   var c=S.cash,q=curQ('cash');
@@ -605,8 +638,12 @@ function aBoardBottom(b){
   if(q&&b.shown.c){
     ch='<div class="a-ch">'+q.ch.map(function(t,i){
       var st=chState(b,q,i);
-      return '<div class="a-c'+st+inC('c|'+b.qi+'|'+i+'|'+st)+'" style="--n:'+i+'"><b>'+L[i]+'</b><span>'+esc(t)+'</span></div>';
+      var tl=b.votes&&b.votes.tally,pc=tl?pctOf(tl,i):0;
+      return '<div class="a-c'+st+inC('c|'+b.qi+'|'+i+'|'+st)+'" style="--n:'+i+'"><b>'+L[i]+'</b><span>'+esc(t)+'</span>'+(tl?'<em class="vpct'+inC('vp|'+b.qi+'|'+i).replace(' in',' pop')+'">'+pc+'%</em><i class="vbar" style="width:'+pc+'%"></i>':'')+'</div>';
     }).join('')+'</div>';
+    var vt=b.votes||{};
+    if(vt.tally)ch='<div class="a-vlabel'+inC('vl|'+b.qi)+'">AUDIENCE PREDICTIONS · '+(vt.n||0)+'</div>'+ch;
+    else if(vt.n&&!b.rev.a)ch='<div class="a-vlabel">'+vt.n+' PREDICTION'+(vt.n===1?'':'S')+' IN</div>'+ch;
   }
   return '<div class="lt-stack">'+bar+ch+'</div>';
 }
@@ -616,7 +653,7 @@ function aFinal(){
   var pct=f.pc>0?Math.min(100,Math.round(f.cc/f.pc*100)):0;
   var from=lastPct;lastPct=pct;
   return '<div class="a-final"><div class="a-side p"><div class="a-k">PLAYERS</div><div class="a-cnt'+inC('cnt|p|'+f.pc)+'">'+f.pc+'</div><div class="a-names">'+names+'</div></div>'+
-  '<div class="a-mid"><div class="a-clock js-timer'+(f.left<=10?' low':'')+'">'+clock(f.left)+'</div><div class="a-fund"><span class="a-k">PRIZE FUND</span> '+money(fundOf())+'</div></div>'+
+  '<div class="a-mid">'+(hideClock()?'':'<div class="a-clock js-timer'+(f.left<=10?' low':'')+'">'+clock(f.left)+'</div>')+'<div class="a-fund"><span class="a-k">PRIZE FUND</span> '+money(fundOf())+'</div></div>'+
   '<div class="a-side c"><div class="a-k">'+esc(String(S.chaser).toUpperCase())+'</div><div class="a-cnt'+inC('cnt|c|'+f.cc)+'">'+f.cc+'</div>'+
   '<div class="a-track"><i class="'+inC('trk|'+pct).trim()+'" style="--from:'+from+'%;width:'+pct+'%"></i></div><div class="a-sub">'+(f.pc>0?Math.max(0,f.pc-f.cc)+' TO CATCH UP':'WAITING')+'</div></div></div>'+
   (f.over==='win'?burst('win'):'');
@@ -635,7 +672,7 @@ function audShell(){
   for(var i=0;i<12;i++){pet+='<i style="--x:'+((i*83+7)%96)+'%;--s:'+(0.9+(i%4)*0.25).toFixed(2)+'cqw;--t:'+(13+(i*5)%9)+'s;--d:-'+((i*3.7)%14).toFixed(1)+'s"></i>'}
   return '<div class="aud-wrap"><div class="frame"><div class="petals">'+pet+'</div><div class="fr-in"><div class="fr-top"><div class="fr-logo">ANIME <span>CHASE</span></div><div class="fr-tag" id="a-tag"></div></div>'+
   '<div class="fr-stage" id="a-stage"></div><div id="a-bottom"></div></div>'+
-  '<div class="fr-ctl"><button class="ghost" data-a="snd">'+sndLabel()+'</button><button class="ghost" data-a="fs">Fullscreen</button><button class="ghost" data-a="menu">Menu</button></div></div></div>';
+  '<div class="fr-ctl"><button class="ghost" data-a="snd">'+sndLabel()+'</button><button class="ghost" data-a="fs">Fullscreen</button><button class="ghost" data-a="menu">Menu</button></div></div><div id="a-vote"></div></div>';
 }
 function renderAudience(){
   if(!document.getElementById('a-stage')){app.innerHTML=audShell();lastPhase=null;lastLabel=null;prevKeys={};lastPct=0}
@@ -649,6 +686,7 @@ function renderAudience(){
   st.className='fr-stage'+(S.phase!==lastPhase?' enter':'');
   tg.className='fr-tag'+(label!==lastLabel?' swap':'');
   tg.textContent=label;st.innerHTML=stage;bt.innerHTML=bottom;
+  var vw=document.getElementById('a-vote'),wrap=vw&&vw.parentNode;if(vw){vw.innerHTML=voteView();wrap.classList.toggle('voter',canVote())}
   lastPhase=S.phase;lastLabel=label;prevKeys=curKeys;
 }
 document.addEventListener('keydown',function(e){
@@ -665,6 +703,7 @@ function hTable(){
     return '<div class="prow">'+picCell('p'+i,p.img,p.n)+'<input data-f="name" data-i="'+i+'" value="'+esc(p.n)+'" aria-label="Name '+(i+1)+'">'+
     '<input type="number" step="100" data-f="cb" data-i="'+i+'" value="'+(p.cb||0)+'" aria-label="Cash builder money '+(i+1)+'">'+
     '<input type="number" step="100" data-f="money" data-i="'+i+'" value="'+(p.played?p.m:'')+'" placeholder="Not played" aria-label="Brought back '+(i+1)+'">'+
+    '<input data-f="genre" data-i="'+i+'" value="'+esc(p.genre||'')+'" placeholder="Same as everyone" aria-label="Question topic for '+esc(p.n)+'">'+
     '<label class="row hint"><input type="checkbox" data-f="out" data-i="'+i+'"'+(p.out?' checked':'')+'> Out</label>'+
     '<button class="btn" data-a="cashStart" data-i="'+i+'">Cash builder</button>'+
     '<button class="btn" data-a="boardStart" data-i="'+i+'"'+(p.out?' disabled':'')+'>Head-to-head</button></div>';
@@ -672,7 +711,7 @@ function hTable(){
   var fund=prizeFund();
   return '<div class="host">'+htop('Contestant table')+
   '<section class="panel"><h2>Contestants</h2><div class="hint">Cash builder money sets the head-to-head offers for each contestant. Brought back is what they won in their head-to-head, and only that counts towards the prize fund (a minus takes money away). Clear Brought back to mark someone as not played yet.</div>'+
-  '<div class="prow phead" aria-hidden="true"><span></span><span>Name</span><span>Cash builder</span><span>Brought back</span><span></span><span></span><span></span></div>'+rows+
+  '<div class="prow phead" aria-hidden="true"><span></span><span>Name</span><span>Cash builder</span><span>Brought back</span><span>Topic</span><span></span><span></span><span></span></div>'+rows+
   '<div class="row">'+picCell('chaser',S.chaserImg,S.chaser)+'<label class="row">Chaser <input data-f="chaser" value="'+esc(S.chaser)+'"></label><span class="status">Prize fund '+money(fund)+'</span>'+
   '<button class="btn gold" data-a="finalStart"'+(activeCount()<1?' disabled':'')+'>Start final chase</button></div></section>'+
   linksPanel()+'<section class="panel"><h2>Settings</h2><div class="row">'+
@@ -680,14 +719,15 @@ function hTable(){
   '<label class="row">Cash builder seconds <input type="number" min="5" data-f="cashSecs" value="'+S.cfg.cashSecs+'"></label>'+
   '<label class="row">Per correct <input type="number" min="0" step="50" data-f="perCorrect" value="'+S.cfg.perCorrect+'"></label>'+
   '<label class="row">Final chase seconds <input type="number" min="5" data-f="finalSecs" value="'+S.cfg.finalSecs+'"></label>'+
-  '<label class="row">Head-to-head answer seconds <input type="number" min="2" data-f="answerSecs" value="'+(S.cfg.answerSecs||5)+'"></label></div></section>'+
+  '<label class="row">Head-to-head answer seconds <input type="number" min="2" data-f="answerSecs" value="'+(S.cfg.answerSecs||5)+'"></label>'+
+  '<label class="row"><input type="checkbox" data-f="showClock"'+(S.cfg.showClock?' checked':'')+'> Show the clock on contestant screens (cash builder and final chase)</label></div></section>'+
   qPanel()+'<section class="panel"><h2>Game</h2><div class="row">'+
   (armReset?'<button class="btn bad" data-a="reset2">Tap again to wipe everything</button>':'<button class="btn" data-a="reset1">Reset everything</button>')+'</div></section></div>';
 }
 function qCard(kind){
-  var q=curQ(kind),n=(S.counts&&S.counts[kind])||0,o=S[kind];
-  /* in the cash builder, show the next question as soon as an answer is marked so the host can start reading */
-  var nx=(kind==='cash'&&o.rev&&S.queue&&S.queue.cash&&S.queue.cash[1])||null;
+  var q=curQ(kind),n=(S.acount&&S.acount[kind])||0,o=S[kind];
+  /* as soon as an answer is marked, show the next question so the host can start reading */
+  var nx=(kind!=='board'&&o.rev&&S.next&&S.next[kind])||null;
   if(nx)return '<div class="row"><span class="hint">'+n+' questions ready</span><span class="status">NEXT</span></div>'+
     '<div class="qtext">'+esc(nx.q)+'</div><div class="atext">'+esc(nx.a)+'</div>'+(nx.note?'<div class="hint">Check: '+esc(nx.note)+'</div>':'');
   var can=!!q&&(kind==='cash'?!o.rev:!(o.rev||o.push));
@@ -698,8 +738,8 @@ function hCash(){
   var c=S.cash,p=S.players[S.sel],can=c.running&&!c.rev&&!c.done;
   return '<div class="host">'+htop('Cash builder')+
   '<div class="grid2"><section class="panel"><h2>'+esc(p.n)+'</h2>'+qCard('cash')+
-  '<div class="row"><button class="btn ok xl" data-a="cashOk"'+(can?'':' disabled')+'>Correct (C)</button><button class="btn bad xl" data-a="cashBad"'+(can?'':' disabled')+'>Incorrect (X)</button></div>'+
-  '<div class="hint">Correct adds '+money(S.cfg.perCorrect)+'. Shortcuts: C, X, Space.</div></section>'+
+  '<div class="row"><button class="btn ok xl" data-a="cashOk"'+(can?'':' disabled')+'>Correct (F)</button><button class="btn bad xl" data-a="cashBad"'+(can?'':' disabled')+'>Incorrect (J)</button></div>'+
+  '<div class="hint">Correct adds '+money(S.cfg.perCorrect)+'. Shortcuts: F correct, J incorrect, Space start or pause.</div></section>'+
   '<section class="panel"><h3>TIMER</h3><div class="kpi js-timer'+(c.left<=10?' low':'')+'">'+clock(c.left)+'</div>'+
   '<h3>MONEY</h3><div class="kpi g">'+money(c.money)+'</div>'+
   '<div class="row"><button class="btn pri" data-a="cashToggle"'+((c.done||c.left<=0)?' disabled':'')+'>'+(c.running?'Pause':(c.left<S.cfg.cashSecs?'Resume':'Start timer'))+'</button><button class="btn" data-a="cashReset">Reset round</button></div>'+
@@ -726,11 +766,12 @@ function hBoard(){
   '<div class="row"><button class="btn'+(b.start==='hi'?' on':'')+'" data-a="offer" data-v="hi"'+(b.started?' disabled':'')+'>Higher offer</button>'+
   '<button class="btn'+(b.start==='mid'?' on':'')+'" data-a="offer" data-v="mid"'+(b.started?' disabled':'')+'>Cash builder offer</button>'+
   '<button class="btn'+(b.start==='lo'?' on':'')+'" data-a="offer" data-v="lo"'+(b.started?' disabled':'')+'>Lower offer</button></div>'+
-  '<div class="row"><h3>QUESTION</h3><span class="hint">'+((S.counts&&S.counts.board)||0)+' ready</span><button class="btn" data-a="qSkip" data-k="board"'+(q&&!b.rev.p?'':' disabled')+'>Skip question</button></div>'+
+  '<div class="row"><h3>QUESTION</h3><span class="hint">'+((S.acount&&S.acount.board)||0)+' ready</span><button class="btn" data-a="qSkip" data-k="board"'+(q&&!b.rev.p?'':' disabled')+'>Skip question</button></div>'+
   '<div class="qtext">'+(q?esc(q.q):'No questions ready')+'</div>'+chs+(q&&q.note?'<div class="hint">Check: '+esc(q.note)+'</div>':'')+
   '<div class="row"><button class="btn pri" data-a="bq"'+(canQ&&!b.shown.q?'':' disabled')+'>Reveal question</button><button class="btn pri" data-a="bc"'+(b.shown.q&&!b.shown.c?'':' disabled')+'>Reveal choices</button></div>'+
-  picks('Player','p')+picks('Chaser','c')+cdStatus(b)+
+  picks('Player','p')+picks('Chaser','c')+cdStatus(b)+(b.shown.c?'<div class="hint">Predictions'+(b.pred?' (shown)':'')+': '+((b.votes&&b.votes.n)||0)+' in · '+[0,1,2].map(function(i){return L[i]+' '+((b.votes&&b.votes.tally&&b.votes.tally[i])||0)}).join(' · ')+'</div>':'')+
   '<div class="row"><button class="btn gold" data-a="revP"'+((b.lock.p&&b.pick.c!=null&&!b.cd)?'':' disabled')+'>Reveal player pick</button>'+
+  '<button class="btn" data-a="revPred"'+((b.shown.c&&b.pick.p!=null&&b.pick.c!=null&&!b.cd&&!b.pred&&!b.rev.a&&!b.result)?'':' disabled')+'>Reveal predictions</button>'+
   '<button class="btn gold" data-a="revA"'+((b.rev.p&&!b.rev.a)?'':' disabled')+'>Reveal correct answer</button>'+
   '<button class="btn gold" data-a="revC"'+((b.rev.a&&b.pick.c!=null&&!b.rev.c)?'':' disabled')+'>Reveal chaser pick</button>'+
   '<button class="btn ok" data-a="bnext"'+((b.rev.p&&b.rev.a&&b.rev.c&&!b.result)?'':' disabled')+'>Next question</button></div></section>'+
@@ -748,10 +789,10 @@ function hFinal(){
   return '<div class="host">'+htop('Final chase')+
   '<div class="grid2"><section class="panel"><div class="row"><button class="btn pri'+(f.round==='players'?' on':'')+'" data-a="fround" data-v="players">Player round</button><button class="btn pri'+(f.round==='chaser'?' on':'')+'" data-a="fround" data-v="chaser">Chaser round</button></div>'+
   qCard('final')+
-  '<div class="row"><button class="btn ok xl" data-a="fok"'+(can?'':' disabled')+'>Correct (C)</button><button class="btn bad xl" data-a="fbad"'+(can?'':' disabled')+'>Incorrect (X)</button></div>'+
+  '<div class="row"><button class="btn ok xl" data-a="fok"'+(can?'':' disabled')+'>Correct (F)</button><button class="btn bad xl" data-a="fbad"'+(can?'':' disabled')+'>Incorrect (J)</button></div>'+
   (f.push?'<div class="status">Chaser got it wrong. Timer stopped.</div><div class="row"><button class="btn ok xl" data-a="fpush" data-v="ok">Players push back</button><button class="btn bad xl" data-a="fpush" data-v="bad">No push back</button></div>':'')+
   (act>1?'<h3>ANSWERING NOW (PLAYER ROUND)</h3><div class="row">'+names+'</div>':'')+
-  '<div class="hint">Player round: correct adds 1 to the players, incorrect moves on. Chaser round: correct adds 1 to the chaser, incorrect stops the clock for a push back. Shortcuts: C, X, Space.</div></section>'+
+  '<div class="hint">Player round: correct adds 1 to the players, incorrect moves on. Chaser round: correct adds 1 to the chaser, incorrect stops the clock for a push back. Shortcuts: F correct, J incorrect, Space start or pause.</div></section>'+
   '<section class="panel"><h3>TIMER</h3><div class="kpi js-timer'+(f.left<=10?' low':'')+'">'+clock(f.left)+'</div>'+
   '<div class="row"><div><h3>PLAYERS</h3><div class="kpi p">'+f.pc+'</div></div><div><h3>'+esc(String(S.chaser).toUpperCase())+'</h3><div class="kpi c">'+f.cc+'</div></div></div>'+
   '<div class="row"><button class="btn pri" data-a="ftoggle"'+((!f.round||f.over||f.left<=0||f.push||f.rev)?' disabled':'')+'>'+(f.running?'Pause':(f.left<S.cfg.finalSecs?'Resume':'Start timer'))+'</button></div>'+
@@ -767,8 +808,8 @@ function menuView(){
   var names=(info&&info.players)||['Player 1','Player 2','Player 3','Player 4'];
   var cs=names.map(function(n,i){return '<a class="role p" href="#c'+(i+1)+'"><b>'+esc(n)+'</b><small>Contestant '+(i+1)+'</small></a>'}).join('');
   return '<main class="menu"><div><div class="logo">アニメ・チェイス</div><h1 class="hero-t">ANIME<br>CHASE</h1></div>'+
-  '<p class="sub">Pick who you are. Contestants see the player screen on their turn and the audience view the rest of the time.</p>'+
-  '<div class="roles">'+cs+'<a class="role c" href="#chaser"><b>Chaser</b><small>Chaser screen</small></a><a class="role a" href="#audience"><b>Audience</b><small>Broadcast view</small></a><a class="role h" href="#host"><b>Host</b><small>Password required</small></a></div></main>';
+  '<p class="sub">Pick who you are. Contestants see the player screen on their turn and the audience view the rest of the time, where they can predict answers.</p>'+
+  '<div class="roles">'+cs+'<a class="role c" href="#chaser"><b>Chaser</b><small>Chaser screen</small></a><a class="role a" href="#watch"><b>Watch &amp; predict</b><small>Follow along and guess answers</small></a><a class="role a" href="#audience"><b>Audience</b><small>Broadcast view to record</small></a><a class="role h" href="#host"><b>Host</b><small>Password required</small></a></div></main>';
 }
 function loginView(){
   return '<main class="menu"><div><div class="logo">HOST</div><h1 class="hero-t" style="font-size:clamp(40px,8vw,84px)">LOG IN</h1></div>'+
@@ -778,11 +819,11 @@ function loginView(){
 function onlineChip(){
   var o=S.online;if(!o)return '';
   var cs=(o.c||[]).filter(Boolean).length;
-  return '<span class="status">Contestants '+cs+'/'+S.players.length+' · Chaser '+(o.chaser?'on':'off')+' · Audience '+o.audience+'</span>';
+  return '<span class="status">Contestants '+cs+'/'+S.players.length+' · Chaser '+(o.chaser?'on':'off')+' · Audience '+o.audience+' · Spectators '+(o.spectator||0)+'</span>';
 }
 function linksPanel(){
   var base=location.origin+location.pathname;
-  var items=S.players.map(function(p,i){return [p.n,base+'#c'+(i+1)]}).concat([['Chaser',base+'#chaser'],['Audience (record this one)',base+'#audience']]);
+  var items=S.players.map(function(p,i){return [p.n,base+'#c'+(i+1)]}).concat([['Chaser',base+'#chaser'],['Spectators (watch and predict)',base+'#watch'],['Audience (record this one)',base+'#audience']]);
   return '<section class="panel"><h2>Links to send</h2><div class="hint">Everyone opens their own link on their own device. Contestants see the player screen on their turn and the audience view the rest of the time.</div>'+
   items.map(function(it,k){return '<div class="lrow"><b>'+esc(it[0])+'</b><input readonly value="'+esc(it[1])+'" id="lk'+k+'" aria-label="Link for '+esc(it[0])+'"><button class="btn" data-a="copy" data-v="lk'+k+'">Copy</button></div>'}).join('')+'</section>';
 }
@@ -902,7 +943,7 @@ function bed(){
 }
 function sfxTick(kind,left){
   if(kind==='cd')play('beep',0,Math.ceil(left)<=1);
-  else play('tick',0,Math.ceil(left)<=10);
+  else if(!hideClock())play('tick',0,Math.ceil(left)<=10);
 }
 /* compare the previous and new game state and play what happened */
 function sfxState(o,n){
@@ -927,6 +968,7 @@ function sfxState(o,n){
     if(x.cd&&x.cd.running&&!(b.cd&&b.cd.running))cdLoopStop();
     if((!xt.p&&bt.p)||(!xt.c&&bt.c))play('wrong');
     if(!x.rev.p&&b.rev.p)play('revp');
+    if(role!=='host'&&b.votes&&b.votes.tally&&!(x.votes&&x.votes.tally)&&!b.rev.a)play('pop3');
     if(!x.rev.a&&b.rev.a)play('reva');
     if(!x.rev.c&&b.rev.c)play('revc');
     if(b.prow>x.prow)play('pstep',.3);
@@ -938,7 +980,7 @@ function sfxState(o,n){
     if(!y.running&&f.running&&!f.rev)play('go');
     if(!y.rev&&f.rev)play(f.rev.ok?'correct':'wrong');
     if(!y.push&&f.push)play('stab');
-    if(f.call!=null&&(y.call!==f.call||(f.buzz||0)!==(y.buzz||0))){play('blip');if(role==='audience')sayName(n.players[f.call]&&n.players[f.call].n)}
+    if(f.call!=null&&(y.call!==f.call||(f.buzz||0)!==(y.buzz||0))){play('blip');if(link==='audience')sayName(n.players[f.call]&&n.players[f.call].n)}
     if(!y.rdone&&f.rdone&&!f.over)play('timeup');
     if(!y.over&&f.over)play(f.over==='win'?'win':'caught',.2);
   }
@@ -978,33 +1020,80 @@ function fillCls(x){
 
 /* ---------- host: question queue panel ---------- */
 var drafts={};
+/* ---------- predictions: contestants who are watching and spectators guess the answer (it never changes the game) ---------- */
+function canVote(){return (link==='contestant'||link==='watch')&&role==='audience'}
+function pctOf(t,i){var s=t[0]+t[1]+t[2];return s?Math.round(t[i]*100/s):0}
+function sendVote(v){fetch('/api/vote',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({cid:cid,v:v})}).catch(function(){})}
+function voteView(){
+  if(!canVote())return '';
+  var b=S.board||{},v=b.votes||{},q=curQ('board'),sc=S.pscore;
+  var score=sc&&sc.n?'<div class="vscore">Your predictions: <b>'+sc.r+'</b> right out of '+sc.n+'</div>':'';
+  var head='<div class="vhead">PREDICT THE ANSWER</div>';
+  if(S.phase!=='board'||!q||!b.shown||!b.shown.c)
+    return '<div class="vpanel">'+head+'<div class="vst">When the head-to-head choices appear, tap the answer you think is right. It is just for fun and never changes the game.</div>'+score+'</div>';
+  var open=!b.pred&&!b.rev.a&&!b.result,ra=b.rev.a&&q.c!=null;
+  var btns=q.ch.map(function(t,i){
+    var cls='vbtn'+(v.mine===i?' mine':'')+(ra&&i===q.c?' right':'')+(ra&&v.mine===i&&i!==q.c?' wrong':'');
+    var pct=v.tally?pctOf(v.tally,i):null;
+    return '<button class="'+cls+'" data-a="vote" data-v="'+i+'"'+(open?'':' disabled')+'><b>'+L[i]+'</b><span>'+esc(t)+'</span>'+(pct!=null?'<em>'+pct+'%</em>':'')+'</button>';
+  }).join('');
+  var st,cls='vst';
+  if(ra){if(v.mine==null)st='You did not predict this one.';else if(v.mine===q.c){st='You were right!';cls+=' ok'}else{st='Not this time.';cls+=' bad'}}
+  else if(!open)st='Predictions are locked.'+(v.mine!=null?' You picked '+L[v.mine]+'.':'');
+  else st=v.mine!=null?'You picked '+L[v.mine]+'. You can change it until the predictions are revealed.':'Which answer is right? Tap to predict.';
+  return '<div class="vpanel">'+head+'<div class="vbtns">'+btns+'</div><div class="'+cls+'">'+st+'</div>'+score+'</div>';
+}
+/* contestants do not see the clock in the cash builder and final chase unless the host turns it on */
+function hideClock(){return !!S&&!S.cfg.showClock&&(S.phase==='cash'||S.phase==='final')&&(link==='contestant'||link==='player')}
+function getSid(){
+  var k='ac-sid',v=null;
+  try{v=localStorage.getItem(k)}catch(e){}
+  if(!v||!/^[a-z0-9]{8,32}$/.test(v)){v='';for(var i=0;i<16;i++)v+='abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random()*36)];try{localStorage.setItem(k,v)}catch(e){}}
+  return v;
+}
+
+/* ---------- host: question rows shared by the general and per-contestant queues ---------- */
+function qRows(k,items,headLocked){
+  return items.map(function(it,n){
+    var base=' data-f="qe" data-k="'+k+'" data-id="'+it.id+'"';
+    var del='<button class="pic-x" data-a="qDel" data-k="'+k+'" data-v="'+it.id+'" aria-label="Remove this question"'+(n===0&&headLocked?' disabled':'')+'>\u00d7</button>';
+    var note=it.note?'<div class="qnote">Check: '+esc(it.note)+'</div>':'';
+    if(k==='board'){
+      return '<div class="qrow b"><span class="qn">'+(n+1)+'</span><input'+base+' data-x="q" value="'+esc(it.q)+'" aria-label="Question">'+
+        it.ch.map(function(c,i){return '<input class="'+(i===it.c?'okc':'')+'"'+base+' data-x="ch'+i+'" value="'+esc(c)+'" aria-label="Choice '+L[i]+'">'}).join('')+
+        '<select'+base+' data-x="c" aria-label="Correct choice">'+[0,1,2].map(function(i){return '<option value="'+i+'"'+(i===it.c?' selected':'')+'>'+L[i]+' is right</option>'}).join('')+'</select>'+del+note+'</div>';
+    }
+    return '<div class="qrow"><span class="qn">'+(n+1)+'</span><input'+base+' data-x="q" value="'+esc(it.q)+'" aria-label="Question"><input class="okc"'+base+' data-x="a" value="'+esc(it.a)+'" aria-label="Answer">'+del+note+'</div>';
+  }).join('');
+}
+function qAddBox(k,label,taId,g){
+  var fmt=k==='board'?'Question | Correct | Wrong | Wrong':'Question | Answer';
+  var key=taId.slice(3);
+  return '<details class="qadd" id="qd-'+key+'"'+(drafts[key]?' open':'')+'><summary>Add your own '+label+' questions</summary><textarea id="'+taId+'" aria-label="Your own '+label+' questions" placeholder="'+fmt+' (one per line)">'+esc(drafts[key]||'')+'</textarea>'+
+    '<button class="btn pri" data-a="qAdd" data-k="'+k+'" data-g="'+esc(g||'')+'" data-ta="'+taId+'">Ask these next</button></details>';
+}
 function qPanel(){
   var g=S.gen||{},bl=g.bankLeft||{qa:0,board:0};
-  var st='<div class="hint">'+(g.ai?'The question generator is on ('+esc(g.provider||'')+'): brand new questions are written automatically while you play. Questions are never repeated.':'Questions come from the built-in hard set and are never repeated. To have brand new questions written automatically, add a GEMINI_API_KEY setting (free) or an ANTHROPIC_API_KEY setting on your server (see the README).')+'</div>'+
-    '<div class="row"><span class="status">Built-in left: '+bl.qa+' quick-fire, '+bl.board+' head-to-head</span>'+(g.ai?'<span class="status">'+(g.working?'Writing new questions…':'Generator ready')+'</span>':'')+'</div>'+
+  var st='<div class="hint">'+(g.ai?'The question generator is on ('+esc(g.provider||'')+'): brand new questions are written automatically while you play, on any topic. Questions are never repeated.':'Questions come from the built-in hard set and are never repeated. Topics pick matching built-in questions by name (for example Naruto, Ghibli). For brand new questions on any topic, add a GEMINI_API_KEY setting (free) or an ANTHROPIC_API_KEY setting on your server (see the README).')+'</div>'+
+    '<div class="row"><span class="status">Built-in left: '+bl.qa+' quick-fire, '+bl.board+' head-to-head</span>'+(g.ai?'<span class="status">'+(g.working?'Writing new questions\u2026':'Generator ready')+'</span>':'')+'</div>'+
     (g.err?'<div class="hint neg">'+esc(g.err)+'</div>':'')+(g.warn?'<div class="hint neg">'+esc(g.warn)+'</div>':'');
-  var topic='<div class="row"><label class="row">Topic for new questions <input data-f="topic" value="'+esc(S.cfg.topic||'')+'" style="min-width:16em"'+(g.ai?'':' disabled')+'></label>'+
-    '<button class="btn" data-a="qGen"'+(g.ai&&!g.working?'':' disabled')+'>Write more now</button><button class="btn" data-a="qHistory">Allow used questions again</button></div>';
+  var topic='<div class="row"><label class="row">Topic for everyone <input data-f="topic" value="'+esc(S.cfg.topic||'')+'" style="min-width:16em" placeholder="anime and manga"></label>'+
+    '<button class="btn" data-a="qGen"'+(g.ai&&!g.working?'':' disabled')+'>Write more now</button><button class="btn" data-a="qHistory">Allow used questions again</button></div>'+
+    '<div class="hint">Separate several topics with commas. To give one contestant their own topic, fill in Topic on the contestant table. Their cash builder and head-to-head then use it. The final chase uses the topic for everyone.</div>';
   var lists=[['cash','Cash builder'],['board','Head-to-head'],['final','Final chase']].map(function(kd){
     var k=kd[0],items=(S.queue&&S.queue[k])||[];
-    var rows=items.map(function(it,n){
-      var base=' data-f="qe" data-k="'+k+'" data-id="'+it.id+'"';
-      var del='<button class="pic-x" data-a="qDel" data-k="'+k+'" data-v="'+it.id+'" aria-label="Remove this question"'+(n===0&&S.phase===k?' disabled':'')+'>×</button>';
-      var note=it.note?'<div class="qnote">Check: '+esc(it.note)+'</div>':'';
-      if(k==='board'){
-        return '<div class="qrow b"><span class="qn">'+(n+1)+'</span><input'+base+' data-x="q" value="'+esc(it.q)+'" aria-label="Question">'+
-          it.ch.map(function(c,i){return '<input class="'+(i===it.c?'okc':'')+'"'+base+' data-x="ch'+i+'" value="'+esc(c)+'" aria-label="Choice '+L[i]+'">'}).join('')+
-          '<select'+base+' data-x="c" aria-label="Correct choice">'+[0,1,2].map(function(i){return '<option value="'+i+'"'+(i===it.c?' selected':'')+'>'+L[i]+' is right</option>'}).join('')+'</select>'+del+note+'</div>';
-      }
-      return '<div class="qrow"><span class="qn">'+(n+1)+'</span><input'+base+' data-x="q" value="'+esc(it.q)+'" aria-label="Question"><input class="okc"'+base+' data-x="a" value="'+esc(it.a)+'" aria-label="Answer">'+del+note+'</div>';
-    }).join('');
-    var fmt=k==='board'?'Question | Correct | Wrong | Wrong':'Question | Answer';
-    return '<div class="qlist"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+((S.counts&&S.counts[k])||0)+' ready, next '+items.length+' shown</span></h3>'+(rows||'<div class="hint">None ready.</div>')+
-      '<details class="qadd" id="qd-'+k+'"'+(drafts[k]?' open':'')+'><summary>Add your own '+kd[1].toLowerCase()+' questions</summary><textarea id="qa-'+k+'" aria-label="Your own '+kd[1]+' questions" placeholder="'+fmt+' (one per line)">'+esc(drafts[k]||'')+'</textarea>'+
-      '<button class="btn pri" data-a="qAdd" data-k="'+k+'">Ask these next</button></details></div>';
+    return '<div class="qlist"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+((S.counts&&S.counts[k])||0)+' ready, next '+items.length+' shown</span></h3>'+(qRows(k,items,S.phase===k&&!(S.genres||[]).some(function(x){return x.i===S.sel}))||'<div class="hint">None ready.</div>')+qAddBox(k,kd[1].toLowerCase(),'qa-'+k)+'</div>';
   }).join('');
-  return '<section class="panel"><h2>Questions</h2>'+st+topic+lists+'</section>';
+  var per=(S.genres||[]).map(function(gr){
+    var nm=(S.players[gr.i]||{}).n||'';
+    return '<div class="qgenre"><h3>'+esc(nm).toUpperCase()+' \u00b7 TOPIC: '+esc(gr.topic)+'</h3>'+[['cash','Cash builder'],['board','Head-to-head']].map(function(kd){
+      var k=kd[0],items=gr.queue[k]||[];
+      return '<div class="qlist"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+gr.count[k]+' ready, next '+items.length+' shown</span></h3>'+(qRows(k,items,S.phase===k&&S.sel===gr.i)||'<div class="hint">None ready.</div>')+qAddBox(k,kd[1].toLowerCase()+' ('+nm+')','qa-'+k+'-p'+gr.i,gr.g)+'</div>';
+    }).join('')+'</div>';
+  }).join('');
+  return '<section class="panel"><h2>Questions</h2>'+st+topic+lists+per+'</section>';
 }
+
 /* keep the host's cursor and open sections when the console redraws */
 function selOf(el){
   if(el.id)return '#'+CSS.escape(el.id);
@@ -1027,6 +1116,7 @@ function restoreFocus(keep){
   try{if(keep.s!=null)n.setSelectionRange(keep.s,keep.e)}catch(x){}
 }
 app.addEventListener('input',function(e){var t=e.target;if(t.id&&t.id.indexOf('qa-')===0)drafts[t.id.slice(3)]=t.value});
+
 
 /* ---------- the loud countdown while the second answer is awaited ---------- */
 var CDB=null,CDO=[];
@@ -1086,13 +1176,13 @@ function updateConn(){
 }
 function readLink(){
   var h=(location.hash||'').slice(1).toLowerCase();link=null;me=-1;
-  if(h==='host'||h==='player'||h==='chaser'||h==='audience')link=h;
+  if(h==='host'||h==='player'||h==='chaser'||h==='audience'||h==='watch')link=h;
   else{var m=/^c([1-9])$/.exec(h);if(m){link='contestant';me=+m[1]-1}}
 }
 function closeEs(){if(es){es.close();es=null}}
 function connect(){
   closeEs();dead='';
-  var q='role='+encodeURIComponent(link)+(me>=0?'&c='+me:'')+(link==='host'?'&token='+encodeURIComponent(token):'');
+  var q='role='+(link==='watch'?'spectator&sid='+getSid():encodeURIComponent(link))+(me>=0?'&c='+me:'')+(link==='host'?'&token='+encodeURIComponent(token):'');
   es=new EventSource('/api/events?'+q);
   es.addEventListener('hello',function(e){try{cid=JSON.parse(e.data).cid}catch(x){}});
   es.addEventListener('state',function(e){var m;try{m=JSON.parse(e.data)}catch(x){return}var old=S;S=m.s;role=m.view;online=true;render();sfxState(old,S)});
@@ -1153,11 +1243,11 @@ app.addEventListener('click',function(e){
   if(a==='copy'){var inp=document.getElementById(el.dataset.v);if(inp){inp.select();try{var pr=navigator.clipboard&&navigator.clipboard.writeText(inp.value);if(pr&&pr.catch)pr.catch(function(){})}catch(x){}}return}
   if(a==='snd'){toggleSound();return}
   if(role==='host'){
-    if(a==='qAdd'){var ta=document.getElementById('qa-'+el.dataset.k);act('qAdd',{k:el.dataset.k,text:ta?ta.value:''});drafts[el.dataset.k]='';return}
+    if(a==='qAdd'){var ta=document.getElementById(el.dataset.ta);act('qAdd',{k:el.dataset.k,g:el.dataset.g,text:ta?ta.value:''});drafts[el.dataset.ta.slice(3)]='';return}
     if(a==='reset1'){armReset=true;render();return}
     if(a==='reset2'){if(armReset){armReset=false;act('reset',{})}return}
     act(a,Object.assign({},el.dataset));
-  }else if(a==='fcall'){callName(+el.dataset.i)}else if(a==='buzz'){play('blip');buzz()}else if(a==='answer'){sendPick(+el.dataset.v)}
+  }else if(a==='fcall'){callName(+el.dataset.i)}else if(a==='buzz'){play('blip');buzz()}else if(a==='answer'){sendPick(+el.dataset.v)}else if(a==='vote'){play('blip');sendVote(+el.dataset.v)}
 });
 app.addEventListener('change',function(e){
   if(role!=='host')return;
@@ -1181,9 +1271,9 @@ document.addEventListener('keydown',function(e){
   var tg=e.target&&e.target.tagName;if(tg==='INPUT'||tg==='TEXTAREA'||tg==='SELECT'||tg==='BUTTON')return;
   var k=e.key.toLowerCase();
   if(S.phase==='cash'){
-    if(k==='c')act('cashOk',{});else if(k==='x')act('cashBad',{});else if(k===' '){e.preventDefault();act('cashToggle',{})}
+    if(k==='f')act('cashOk',{});else if(k==='j')act('cashBad',{});else if(k===' '){e.preventDefault();act('cashToggle',{})}
   }else if(S.phase==='final'){
-    if(k==='c')act('fok',{});else if(k==='x')act('fbad',{});else if(k===' '){e.preventDefault();act('ftoggle',{})}
+    if(k==='f')act('fok',{});else if(k==='j')act('fbad',{});else if(k===' '){e.preventDefault();act('ftoggle',{})}
   }
 });
 window.addEventListener('hashchange',init);

@@ -235,6 +235,8 @@ const GEN_LABEL = PROVIDER === 'gemini' ? 'Gemini (' + GEMINI_MODEL + ')' : PROV
 const KINDS = ['cash', 'board', 'final'];
 const TARGET = { cash: 24, board: 10, final: 24 };
 const LOW = { cash: 20, board: 8, final: 20 };
+const GTARGET = { cash: 16, board: 8 };
+const GLOW = { cash: 12, board: 6 };
 let seenSet = new Set();
 const genBusy = {};
 let genBackoff = 0;
@@ -247,51 +249,99 @@ function markSeen(q) {
   seenSet.add(k); S.seen.push(k);
   if (S.seen.length > 20000) seenSet.delete(S.seen.shift());
 }
+function unSeen(q) {
+  const k = qKey(q);
+  if (!seenSet.has(k)) return;
+  seenSet.delete(k);
+  const i = S.seen.lastIndexOf(k);
+  if (i >= 0) S.seen.splice(i, 1);
+}
+/* every queue: the general one (key '') and one per contestant topic */
+function allLists() {
+  const out = [];
+  for (const k of KINDS) out.push([k, '', S.q[k]]);
+  for (const g of Object.keys(S.gq)) for (const k of Object.keys(S.gq[g])) out.push([k, g, S.gq[g][k]]);
+  return out;
+}
 /* clear: forget every question asked so far, except those still waiting in the queues */
 function rebuildSeen(clear) {
   if (clear) S.seen = [];
   seenSet = new Set(S.seen);
-  for (const k of KINDS) for (const it of S.q[k]) markSeen(it.q);
+  for (const [, , l] of allLists()) for (const it of l) markSeen(it.q);
 }
 function qaItem(q, a, note, src) { return { id: newId(), q, a, note: note || '', src }; }
 function boardItem(q, right, w1, w2, note, src) {
   const o = shuffle([{ t: right, c: 1 }, { t: w1, c: 0 }, { t: w2, c: 0 }]);
   return { id: newId(), q, ch: o.map(x => x.t), c: o.findIndex(x => x.c), note: note || '', src };
 }
+
+/* topics: a contestant's topic, or the general topic; several can be separated by commas */
+function topicOf(gk) { return gk ? (S.gtext[gk] || gk) : (S.cfg.topic || DEFAULT_TOPIC); }
+function isDefaultTopic(t) { return qKey(t) === qKey(DEFAULT_TOPIC) || qKey(t) === 'anime' || qKey(t) === ''; }
+function phrases(t) { return String(t).split(',').map(qKey).filter(x => x.length >= 2); }
+function matches(entry, ph) {
+  if (!ph) return true;
+  const hay = ' ' + qKey(entry.join(' ')) + ' ';
+  return ph.some(p => hay.includes(' ' + p + ' ') || hay.includes(' ' + p));
+}
+function filterFor(gk) { const t = topicOf(gk); return isDefaultTopic(t) ? null : phrases(t); }
+function genreKeyOf(i) { const p = S.players[i]; return p && p.genre ? qKey(p.genre) : ''; }
+/* which queue a round draws from: the contestant's topic in their own cash builder and head-to-head */
+function curKey(kind) { return (kind !== 'final' && S.phase === kind) ? genreKeyOf(S.sel) : ''; }
+function qlist(kind, gk) {
+  if (!gk) return S.q[kind];
+  if (!S.gq[gk]) S.gq[gk] = { cash: [], board: [] };
+  if (!S.gq[gk][kind]) S.gq[gk][kind] = [];
+  return S.gq[gk][kind];
+}
+
 function bankLeft() {
   return {
     qa: BANK_QA.filter(x => !seenSet.has(qKey(x[0]))).length,
     board: BANK_BOARD.filter(x => !seenSet.has(qKey(x[0]))).length
   };
 }
-function bankNext(kind) {
+function bankNext(kind, ph) {
   const pool = kind === 'board' ? BANK_BOARD : BANK_QA;
-  const fresh = pool.filter(x => !seenSet.has(qKey(x[0])));
+  const fresh = pool.filter(x => !seenSet.has(qKey(x[0])) && matches(x, ph));
   if (!fresh.length) return null;
   const x = fresh[Math.floor(Math.random() * fresh.length)];
   markSeen(x[0]);
   return kind === 'board' ? boardItem(x[0], x[1], x[2], x[3], '', 'bank') : qaItem(x[0], x[1], '', 'bank');
 }
 /* last resort so a round never runs dry: reuse an older built-in question */
-function recycle(kind) {
+function recycle(kind, qq) {
   const pool = kind === 'board' ? BANK_BOARD : BANK_QA;
   const queued = new Set();
-  for (const k of KINDS) for (const it of S.q[k]) queued.add(qKey(it.q));
+  for (const [, , l] of allLists()) for (const it of l) queued.add(qKey(it.q));
   const cands = pool.filter(x => !queued.has(qKey(x[0])));
   if (!cands.length) return;
   const x = cands[Math.floor(Math.random() * cands.length)];
-  S.q[kind].push(kind === 'board' ? boardItem(x[0], x[1], x[2], x[3], '', 'bank') : qaItem(x[0], x[1], '', 'bank'));
+  qq.push(kind === 'board' ? boardItem(x[0], x[1], x[2], x[3], '', 'bank') : qaItem(x[0], x[1], '', 'bank'));
   S.gen.warn = 'Fresh questions ran out, so an older one is being reused. Add your own, turn on the question generator, or press "Allow used questions again".';
 }
-function useBank() { return qKey(S.cfg.topic || DEFAULT_TOPIC) === qKey(DEFAULT_TOPIC); }
-function refill(kind) {
-  const qq = S.q[kind];
-  if (useBank()) while (qq.length < TARGET[kind]) { const it = bankNext(kind); if (!it) break; qq.push(it); }
-  if (GEN_ON && qq.length < LOW[kind]) generate(kind);
-  if (!qq.length && !genBusy[kind]) recycle(kind); /* while new questions are being written, wait for them */
+function refill(kind, gk) {
+  gk = gk || '';
+  const qq = qlist(kind, gk), ph = filterFor(gk);
+  const target = gk ? GTARGET[kind] : TARGET[kind], low = gk ? GLOW[kind] : LOW[kind];
+  while (qq.length < target) { const it = bankNext(kind, ph); if (!it) break; qq.push(it); }
+  if (GEN_ON && qq.length < low) generate(kind, false, gk);
+  if (!qq.length && !genBusy[gk + '|' + kind]) {
+    /* nothing matches the topic and nothing is being written: mix in other questions rather than stall */
+    const it = ph ? bankNext(kind, null) : null;
+    if (it) {
+      qq.push(it);
+      S.gen.warn = 'Not enough questions match "' + topicOf(gk) + '", so other anime questions are being mixed in. Turn on the question generator for endless questions on any topic.';
+    } else recycle(kind, qq);
+  }
 }
-function refillAll() { for (const k of KINDS) refill(k); }
-function nextQ(kind) { S.q[kind].shift(); refill(kind); }
+function usedKeys() { const s = new Set(); S.players.forEach((p, i) => { const g = genreKeyOf(i); if (g) s.add(g); }); return s; }
+function refillAll() {
+  for (const k of KINDS) refill(k, '');
+  for (const g of usedKeys()) { refill('cash', g); refill('board', g); }
+}
+function nextQ(kind) { const gk = curKey(kind); qlist(kind, gk).shift(); refill(kind, gk); }
+function curQ(kind) { return qlist(kind, curKey(kind))[0] || null; }
 /* when leaving a round, the question on screen counts as used */
 function retire() {
   const c = S.cash, b = S.board, f = S.final;
@@ -299,49 +349,82 @@ function retire() {
   if (S.phase === 'board' && b.shown.q) nextQ('board');
   if (S.phase === 'final' && (f.rev || f.push || (f.round && f.left < S.cfg.finalSecs))) nextQ('final');
 }
+function resetVotes(b) { b.votes = {}; b.pred = false; }
 function skipQ(k) {
-  if (!S.q[k] || !S.q[k].length) return false;
+  const l = qlist(k, curKey(k));
+  if (!l || !l.length) return false;
   if (k === 'cash') { if (S.cash.rev) return false; }
   else if (k === 'final') { if (S.final.rev || S.final.push) return false; }
   else {
     const b = S.board;
     if (b.rev.p) return false;
-    b.shown = { q: false, c: false }; b.pick = { p: null, c: null }; b.cd = null; b.qi++;
+    b.shown = { q: false, c: false }; b.pick = { p: null, c: null }; b.cd = null; b.qi++; resetVotes(b);
   }
   nextQ(k);
   return true;
 }
+function findQ(id) {
+  for (const [k, g, l] of allLists()) { const i = l.findIndex(x => x.id === id); if (i >= 0) return { k, g, l, i, it: l[i] }; }
+  return null;
+}
 function editQ(d) {
-  const k = String(d.k);
-  if (!S.q[k]) return false;
-  const it = S.q[k].find(x => x.id === String(d.id));
-  if (!it) return false;
+  const f = findQ(String(d.id));
+  if (!f) return false;
+  const it = f.it, k = f.k;
   const x = String(d.x), val = clip(d.v, 300).trim();
   if (x === 'q') { if (!val) return false; it.q = val; markSeen(val); }
   else if (x === 'a' && k !== 'board') { if (!val) return false; it.a = val; }
   else if (k === 'board' && /^ch[0-2]$/.test(x)) { if (!val) return false; it.ch[Number(x[2])] = val; }
   else if (k === 'board' && x === 'c') { const n = parseInt(d.v, 10); if (!(n >= 0 && n <= 2)) return false; it.c = n; }
   else return false;
-  it.src = it.src === 'own' ? 'own' : it.src + '-edited';
+  it.src = it.src === 'own' ? 'own' : it.src.replace(/-edited$/, '') + '-edited';
   return true;
 }
 function delQ(k, id) {
-  if (!S.q[k]) return false;
-  const i = S.q[k].findIndex(x => x.id === id);
-  if (i < 0 || (i === 0 && S.phase === k)) return false;
-  S.q[k].splice(i, 1);
-  refill(k);
+  const f = findQ(String(id));
+  if (!f || (f.i === 0 && S.phase === f.k && curKey(f.k) === f.g)) return false;
+  f.l.splice(f.i, 1);
+  refill(f.k, f.g);
   return true;
 }
-function addQ(k, text) {
-  if (!S.q[k]) return false;
+/* own questions go to the general queue, or to one contestant's topic queue */
+function addQ(k, text, gk) {
+  gk = gk && S.gq[gk] && k !== 'final' ? gk : '';
+  if (!KINDS.includes(k)) return false;
   const items = (k === 'board'
     ? parseBoard(clip(text, 60000)).map(x => ({ id: newId(), q: x.q, ch: x.ch, c: x.c, note: '', src: 'own' }))
     : parseQA(clip(text, 60000)).filter(x => x.a).map(x => qaItem(x.q, x.a, '', 'own'))).slice(0, 200);
   if (!items.length) return false;
   items.forEach(x => markSeen(x.q));
-  const pos = (S.phase === k && S.q[k].length) ? 1 : 0;
-  S.q[k].splice(pos, 0, ...items);
+  const l = qlist(k, gk);
+  const pos = (S.phase === k && curKey(k) === gk && l.length) ? 1 : 0;
+  l.splice(pos, 0, ...items);
+  return true;
+}
+/* drop queued questions that no longer fit; built-in ones go back to the pool */
+function dropList(l, keepHead) {
+  const keep = [];
+  l.forEach((it, n) => {
+    if (it.src === 'own' || (keepHead && n === 0)) keep.push(it);
+    else if (it.src === 'bank') unSeen(it.q);
+  });
+  l.length = 0; l.push(...keep);
+}
+function setGenre(i, text) {
+  const p = S.players[i], old = genreKeyOf(i);
+  p.genre = clip(text, 80).trim();
+  const nk = genreKeyOf(i);
+  if (nk) S.gtext[nk] = p.genre;
+  if (old && old !== nk && !usedKeys().has(old) && S.gq[old]) {
+    for (const k of Object.keys(S.gq[old])) {
+      const active = S.phase === k && S.sel === i;
+      dropList(S.gq[old][k], false);
+      S.q[k].splice(active ? 1 : 0, 0, ...S.gq[old][k]); /* keep the host's own questions */
+    }
+    delete S.gq[old]; delete S.gtext[old];
+  }
+  S.gen.warn = '';
+  if (nk) { refill('cash', nk); refill('board', nk); }
   return true;
 }
 
@@ -421,19 +504,23 @@ function toItem(kind, x) {
   if (typeof x.a !== 'string' || !x.a.trim()) return null;
   return qaItem(q, x.a.trim().slice(0, 120), note, 'ai');
 }
-async function generate(kind, force) {
-  if (!GEN_ON || genBusy[kind] || (!force && Date.now() < genBackoff)) return;
-  genBusy[kind] = true;
+async function generate(kind, force, gk) {
+  gk = gk || '';
+  const bk = gk + '|' + kind;
+  if (!GEN_ON || genBusy[bk] || (!force && Date.now() < genBackoff)) return;
+  genBusy[bk] = true;
   pushHosts();
   const n = kind === 'board' ? 12 : 25;
   const avoid = S.seen.slice(-150).join('\n');
+  const topic = topicOf(gk);
   try {
-    const list = extractJson(await callModel(kind === 'board' ? boardPrompt(n, S.cfg.topic || DEFAULT_TOPIC, avoid) : qaPrompt(n, S.cfg.topic || DEFAULT_TOPIC, avoid)));
+    const list = extractJson(await callModel(kind === 'board' ? boardPrompt(n, topic, avoid) : qaPrompt(n, topic, avoid)));
     let added = 0;
+    const l = qlist(kind, gk);
     for (const x of Array.isArray(list) ? list : []) {
       const it = toItem(kind, x);
       if (!it || seenSet.has(qKey(it.q))) continue;
-      markSeen(it.q); S.q[kind].push(it); added++;
+      markSeen(it.q); l.push(it); added++;
     }
     if (!added) throw new Error('no new questions came back');
     S.gen.err = ''; S.gen.warn = '';
@@ -441,7 +528,7 @@ async function generate(kind, force) {
     S.gen.err = 'Question generator: ' + String((e && e.message) || e).slice(0, 160) + '. It will try again in a minute.';
     genBackoff = Date.now() + 60000;
   } finally {
-    genBusy[kind] = false;
+    genBusy[bk] = false;
     commit();
   }
 }
@@ -480,7 +567,7 @@ function mkBoardFor(s, i) {
     offer: { hi: m * 3, mid: m, lo: Math.round(m / 3 / 100) * 100 },
     show: { hi: false, lo: false }, cd: null,
     amt: m, shown: { q: false, c: false }, pick: { p: null, c: null },
-    rev: { p: false, a: false, c: false }, result: null, started: false
+    rev: { p: false, a: false, c: false }, result: null, started: false, votes: {}, pred: false
   };
 }
 function mkFinal(s) {
@@ -492,10 +579,10 @@ function mkFinal(s) {
 function mk() {
   const s = {
     v: 0, phase: 'table',
-    cfg: { cur: '$', cashSecs: 60, perCorrect: 500, finalSecs: 120, answerSecs: 5, topic: DEFAULT_TOPIC },
+    cfg: { cur: '$', cashSecs: 60, perCorrect: 500, finalSecs: 120, answerSecs: 5, topic: DEFAULT_TOPIC, showClock: false },
     chaser: 'The Chaser',
-    players: [1, 2, 3, 4].map(i => ({ n: 'Player ' + i, cb: 0, m: 0, played: false, out: false })),
-    sel: 0, ptr: { cash: 0, board: 0, final: 0 }, imgs: {}, q: { cash: [], board: [], final: [] }, seen: [], gen: { err: '', warn: '' }
+    players: [1, 2, 3, 4].map(i => ({ n: 'Player ' + i, cb: 0, m: 0, played: false, out: false, genre: '' })),
+    sel: 0, ptr: { cash: 0, board: 0, final: 0 }, imgs: {}, q: { cash: [], board: [], final: [] }, gq: {}, gtext: {}, seen: [], pscore: {}, gen: { err: '', warn: '' }
   };
   s.cash = { left: 60, running: false, money: 0, qi: 0, rev: null, done: false };
   s.board = mkBoardFor(s, 0);
@@ -510,6 +597,10 @@ function loadState() {
       s.board.cd = null; s.cfg.answerSecs = s.cfg.answerSecs || 5;
       s.players.forEach(p => { if (p.cb == null) p.cb = p.m || 0; if (p.played == null) p.played = false; });
       if (!s.q) s.q = { cash: [], board: [], final: [] };
+      s.gq = s.gq || {}; s.gtext = s.gtext || {}; s.pscore = s.pscore || {};
+      s.board.votes = s.board.votes || {}; s.board.pred = !!s.board.pred;
+      if (s.cfg.showClock == null) s.cfg.showClock = false;
+      s.players.forEach(p => { if (p.genre == null) p.genre = ''; });
       if (!Array.isArray(s.seen)) s.seen = [];
       s.gen = { err: '', warn: '' }; s.cfg.topic = s.cfg.topic || DEFAULT_TOPIC;
       delete s.raw; delete s.qs;
@@ -533,7 +624,6 @@ function saveNow() {
 }
 function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); }
 
-function curQ(k) { return (S.q[k] && S.q[k][0]) || null; }
 const pi = i => Number.isInteger(i) && i >= 0 && i < S.players.length;
 const clip = (v, n) => String(v == null ? '' : v).slice(0, n);
 function clampInt(v, lo, hi, dflt) {
@@ -553,7 +643,7 @@ function advance(kind, resume) {
       if (resume && x.left > 0 && !x.over) x.running = true;
       commit();
     }
-  }, kind === 'cash' ? 700 : 1800); /* the cash builder moves on quickly; its clock keeps running */
+  }, 700); /* move on quickly; the clock keeps running */
 }
 
 function imgHash(k) { const x = S.imgs[k]; return x ? x.h : null; }
@@ -587,6 +677,8 @@ function edit(d) {
     case 'perCorrect': S.cfg.perCorrect = clampInt(v, 0, 1e6, 500); return true;
     case 'finalSecs': S.cfg.finalSecs = clampInt(v, 5, 3600, 120); return true;
     case 'answerSecs': S.cfg.answerSecs = clampInt(v, 2, 60, 5); return true;
+    case 'showClock': S.cfg.showClock = !!v; return true;
+    case 'genre': if (!pi(i)) return false; return setGenre(i, v);
     case 'offer': {
       const k = String(d.k);
       if (!(k in ROW)) return false;
@@ -598,7 +690,7 @@ function edit(d) {
       const t = clip(v, 120).trim() || DEFAULT_TOPIC;
       if (t === S.cfg.topic) return false;
       S.cfg.topic = t; S.gen.warn = ''; S.gen.err = '';
-      for (const k of KINDS) S.q[k] = S.q[k].filter((it, n) => it.src === 'own' || (n === 0 && S.phase === k));
+      for (const k of KINDS) dropList(S.q[k], S.phase === k && curKey(k) === '');
       refillAll();
       return true;
     }
@@ -629,17 +721,17 @@ function act(a, d) {
     case 'qSkip': return skipQ(String(d.k));
     case 'qEdit': return editQ(d);
     case 'qDel': return delQ(String(d.k), String(d.v));
-    case 'qAdd': return addQ(String(d.k), d.text);
+    case 'qAdd': return addQ(String(d.k), d.text, d.g ? String(d.g) : '');
     case 'qGen': for (const k of KINDS) generate(k, true); return true;
     case 'qHistory': rebuildSeen(true); S.gen.warn = ''; refillAll(); return true;
 
     case 'cashStart':
       if (!pi(i)) return false;
       S.sel = i; S.cash = { left: S.cfg.cashSecs, running: false, money: 0, qi: S.ptr.cash, rev: null, done: false };
-      S.phase = 'cash'; return true;
+      S.phase = 'cash'; refill('cash', curKey('cash')); return true;
     case 'boardStart':
       if (!pi(i)) return false;
-      S.sel = i; S.board = mkBoardFor(S, i); S.phase = 'board'; return true;
+      S.sel = i; S.board = mkBoardFor(S, i); S.phase = 'board'; refill('board', curKey('board')); return true;
     case 'finalStart': S.final = mkFinal(S); S.phase = 'final'; return true;
 
     /* cash builder */
@@ -663,7 +755,11 @@ function act(a, d) {
     case 'revP': if (b.rev.p || b.pick.p == null || b.pick.c == null || b.cd || !b.shown.c) return false; b.rev.p = true; return true;
     case 'revA':
       if (!b.rev.p || b.rev.a) return false;
-      q = curQ('board'); b.rev.a = true;
+      q = curQ('board'); b.rev.a = true; b.pred = true;
+      if (q) for (const [key, n] of Object.entries(b.votes)) {
+        const sc = S.pscore[key] || (S.pscore[key] = { r: 0, n: 0 });
+        sc.n++; if (n === q.c) sc.r++;
+      }
       if (q && b.pick.p === q.c) { b.prow = Math.min(HOME, b.prow + 1); if (b.prow >= HOME) b.result = 'home'; }
       return true;
     case 'revC':
@@ -671,9 +767,12 @@ function act(a, d) {
       q = curQ('board'); b.rev.c = true;
       if (q && b.pick.c === q.c) { b.crow = Math.min(b.prow, b.crow + 1); if (!b.result && b.crow >= b.prow) b.result = 'caught'; }
       return true;
+    case 'revPred':
+      if (!b.shown.c || b.pred || b.rev.a || b.result || b.pick.p == null || b.pick.c == null || b.cd) return false;
+      b.pred = true; return true;
     case 'bnext':
       if (b.result || !(b.rev.p && b.rev.a && b.rev.c)) return false;
-      b.qi++; b.shown = { q: false, c: false }; b.pick = { p: null, c: null }; b.rev = { p: false, a: false, c: false }; b.cd = null; return true;
+      b.qi++; b.shown = { q: false, c: false }; b.pick = { p: null, c: null }; b.rev = { p: false, a: false, c: false }; b.cd = null; resetVotes(b); return true;
     case 'boardSave': {
       retire();
       const pl = S.players[S.sel];
@@ -723,7 +822,8 @@ let nextId = 1;
 
 function viewOf(cl) {
   if (cl.role === 'host') return 'host';
-  if (cl.role === 'chaser') return 'chaser';
+  if (cl.role === 'chaser') return (S.phase === 'board' || S.phase === 'final') ? 'chaser' : 'audience';
+  if (cl.role === 'spectator') return 'audience';
   if (cl.role === 'audience') return 'audience';
   if (cl.role === 'player') return 'player';
   const p = S.players[cl.idx];
@@ -740,13 +840,15 @@ function boardLock(b) {
 }
 function pubRev(r) { return r ? { ok: r.ok, a: r.a } : null; }
 function onlineInfo() {
-  const o = { host: 0, player: 0, chaser: 0, audience: 0, c: S.players.map(() => false) };
+  const o = { host: 0, player: 0, chaser: 0, audience: 0, spectator: 0, c: S.players.map(() => false) };
   for (const cl of clients.values()) {
     if (cl.role === 'contestant') { if (cl.idx >= 0 && cl.idx < o.c.length) o.c[cl.idx] = true; }
     else o[cl.role]++;
   }
   return o;
 }
+function voteKey(cl) { return cl.role === 'contestant' ? 'c' + cl.idx : cl.role === 'spectator' ? 's' + cl.sid : null; }
+function tally(b) { const t = [0, 0, 0]; for (const n of Object.values(b.votes)) if (n >= 0 && n <= 2) t[n]++; return t; }
 function stateFor(cl) {
   const vw = viewOf(cl), b = S.board, f = S.final;
   const out = {
@@ -756,11 +858,19 @@ function stateFor(cl) {
   };
   if (vw === 'host') {
     out.counts = { cash: S.q.cash.length, board: S.q.board.length, final: S.q.final.length };
+    const al = k => qlist(k, curKey(k));
+    out.acount = { cash: al('cash').length, board: al('board').length, final: al('final').length };
+    out.next = { cash: al('cash')[1] || null, final: al('final')[1] || null };
+    out.genres = S.players.map((p, i) => {
+      const g = genreKeyOf(i);
+      if (!g) return null;
+      return { i, g, topic: p.genre, count: { cash: qlist('cash', g).length, board: qlist('board', g).length }, queue: { cash: qlist('cash', g).slice(0, 5), board: qlist('board', g).slice(0, 5) } };
+    }).filter(Boolean);
     out.queue = { cash: S.q.cash.slice(0, 8), board: S.q.board.slice(0, 8), final: S.q.final.slice(0, 8) };
     out.gen = { ai: GEN_ON, provider: GEN_LABEL, working: Object.values(genBusy).some(Boolean), err: S.gen.err, warn: S.gen.warn, bankLeft: bankLeft() };
     out.online = onlineInfo();
     out.cash = S.cash;
-    out.board = Object.assign({}, b, { lock: boardLock(b), to: { p: b.pick.p === -1, c: b.pick.c === -1 } });
+    out.board = Object.assign({}, b, { lock: boardLock(b), to: { p: b.pick.p === -1, c: b.pick.c === -1 }, votes: { n: Object.keys(b.votes).length, tally: tally(b) } });
     out.final = f;
     out.cur = { cash: curQ('cash'), board: curQ('board'), final: curQ('final') };
     return out;
@@ -770,12 +880,14 @@ function stateFor(cl) {
   out.board = {
     start: b.start, prow: b.prow, crow: b.crow, qi: b.qi, offer: { hi: (b.show.hi || b.start === 'hi') ? b.offer.hi : null, mid: b.offer.mid, lo: (b.show.lo || b.start === 'lo') ? b.offer.lo : null },
     show: b.show, amt: b.amt, shown: b.shown,
-    rev: b.rev, result: b.result, started: b.started,
+    rev: b.rev, result: b.result, started: b.started, pred: b.pred,
     pick: { p: b.rev.p ? b.pick.p : null, c: b.rev.c ? b.pick.c : null },
     lock: boardLock(b), to: { p: b.pick.p === -1, c: b.pick.c === -1 },
     cd: b.cd ? { who: b.cd.who, left: b.cd.left, running: b.cd.running } : null,
-    mine: vw === 'chaser' ? b.pick.c : vw === 'player' ? b.pick.p : null
+    mine: vw === 'chaser' ? b.pick.c : vw === 'player' ? b.pick.p : null,
+    votes: { n: Object.keys(b.votes).length, tally: b.pred ? tally(b) : null, mine: voteKey(cl) && b.votes[voteKey(cl)] != null ? b.votes[voteKey(cl)] : null }
   };
+  out.pscore = voteKey(cl) ? (S.pscore[voteKey(cl)] || null) : null;
   out.final = {
     round: f.round, left: f.left, running: f.running, pc: f.pc, cc: f.cc, call: f.call, buzz: f.buzz || 0,
     push: f.push, over: f.over, rdone: f.rdone, rev: pubRev(f.rev)
@@ -893,6 +1005,20 @@ function doAct(req, res, body) {
   }
   json(res, 200, out);
 }
+const lastVote = new Map();
+function doVote(req, res, body) {
+  const cl = clients.get(String(body.cid || ''));
+  const n = parseInt(body.v, 10), b = S.board;
+  if (!cl || !voteKey(cl) || viewOf(cl) !== 'audience') return json(res, 403, { error: 'Not allowed' });
+  if (S.phase !== 'board' || !b.shown.c || b.pred || b.rev.a || b.result || !(n >= 0 && n <= 2)) return json(res, 409, { error: 'Predictions are closed' });
+  const now = Date.now();
+  if (now - (lastVote.get(cl.id) || 0) < 250) return json(res, 429, { error: 'Slow down' });
+  lastVote.set(cl.id, now);
+  if (b.votes[voteKey(cl)] === n) return json(res, 200, { ok: true });
+  b.votes[voteKey(cl)] = n;
+  commit();
+  json(res, 200, { ok: true });
+}
 function doPick(req, res, body) {
   const cl = clients.get(String(body.cid || ''));
   const n = parseInt(body.v, 10), b = S.board;
@@ -918,25 +1044,27 @@ function doCall(req, res, body) {
 }
 function events(req, res, u) {
   const role = u.searchParams.get('role');
-  if (!['host', 'player', 'chaser', 'audience', 'contestant'].includes(role)) { res.writeHead(400, SECURITY); return res.end(); }
+  if (!['host', 'player', 'chaser', 'audience', 'contestant', 'spectator'].includes(role)) { res.writeHead(400, SECURITY); return res.end(); }
   if (role === 'host' && !tokens.has(u.searchParams.get('token') || '')) { res.writeHead(401, SECURITY); return res.end(); }
   let idx = -1;
   if (role === 'contestant') {
     idx = parseInt(u.searchParams.get('c'), 10);
     if (!pi(idx)) { res.writeHead(404, SECURITY); return res.end(); }
   }
+  const sid = String(u.searchParams.get('sid') || '');
+  if (role === 'spectator' && !/^[a-z0-9]{8,32}$/.test(sid)) { res.writeHead(400, SECURITY); return res.end(); }
   if (clients.size >= MAX_CLIENTS) { res.writeHead(503, SECURITY); return res.end(); }
   res.writeHead(200, Object.assign({
     'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform',
     connection: 'keep-alive', 'x-accel-buffering': 'no'
   }, SECURITY));
   res.write('retry: 2000\n\n');
-  const cl = { id: (nextId++) + crypto.randomBytes(4).toString('hex'), res, role, idx };
+  const cl = { id: (nextId++) + crypto.randomBytes(4).toString('hex'), res, role, idx, sid };
   clients.set(cl.id, cl);
   sse(cl, 'hello', { cid: cl.id });
   pushState(cl);
   if (role !== 'host') pushHosts();
-  req.on('close', () => { clients.delete(cl.id); lastCall.delete(cl.id); pushHosts(); });
+  req.on('close', () => { clients.delete(cl.id); lastCall.delete(cl.id); lastVote.delete(cl.id); pushHosts(); });
 }
 
 const server = http.createServer((req, res) => {
@@ -967,6 +1095,7 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && p === '/api/events') return events(req, res, u);
   if (req.method === 'POST' && p === '/api/login') return readBody(req, res, body => login(req, res, body));
   if (req.method === 'POST' && p === '/api/act') return readBody(req, res, body => doAct(req, res, body));
+  if (req.method === 'POST' && p === '/api/vote') return readBody(req, res, body => doVote(req, res, body));
   if (req.method === 'POST' && p === '/api/pick') return readBody(req, res, body => doPick(req, res, body));
   if (req.method === 'POST' && p === '/api/call') return readBody(req, res, body => doCall(req, res, body));
   res.writeHead(404, { 'content-type': 'text/plain' });
