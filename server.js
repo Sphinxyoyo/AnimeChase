@@ -222,7 +222,7 @@ const API_BASE = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com')
 const API_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
 /* which generator writes new questions: Gemini (free tier) if its key is set, otherwise Claude; QUESTION_GENERATOR can force one */
 const PROVIDER = (() => {
   const want = String(process.env.QUESTION_GENERATOR || '').toLowerCase();
