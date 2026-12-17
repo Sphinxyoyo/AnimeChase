@@ -442,6 +442,14 @@ button.choice{font:inherit;font-weight:700;color:inherit;text-align:left;cursor:
 .choice .cpct{margin-left:auto;font-style:normal;font-family:var(--num);color:var(--gold)}
 .qgenre{border-top:2px solid var(--violet);padding-top:10px;display:flex;flex-direction:column;gap:8px}
 .qgenre>h3{color:var(--violet)}
+
+/* ---------- AniList ---------- */
+input.al.ok{border-color:var(--good)}
+input.al.bad{border-color:var(--bad)}
+input.al.busy{border-color:var(--gold)}
+.alpanel{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px}
+.alrow{display:grid;grid-template-columns:minmax(6em,10em) minmax(6em,10em) minmax(0,1fr) auto;gap:8px;align-items:center}
+@media (max-width:760px){.alrow{grid-template-columns:1fr 1fr}}
 </style>
 </head><body><div id="app"></div>
 <script>
@@ -467,7 +475,7 @@ function brought(p){return p.out?'CAUGHT':p.played?moneyH(p.m):'\u2014'}
 
 /* ---------- views: displays ---------- */
 function mast(label){
-  return '<header class="mast"><div class="logo">ANIME <span>CHASE</span></div><div class="mast-r"><span class="chip '+(role==='player'?'p':'c')+'">'+label+'</span><button class="ghost" data-a="snd">'+sndLabel()+'</button><button class="ghost" data-a="fs">Fullscreen</button><button class="ghost" data-a="menu">Menu</button></div></header>';
+  return '<header class="mast"><div class="logo">ANIME <span>CHASE</span></div><div class="mast-r"><span class="chip '+(role==='player'?'p':'c')+'">'+label+'</span><button class="ghost" data-a="snd">'+sndLabel()+'</button><button class="ghost" data-a="fs">Fullscreen</button></div></header>';
 }
 function dTable(){
   return '<section class="roster"><div class="card fundcard"><div class="lbl">PRIZE FUND</div><div class="amt">'+money(prizeFund())+'</div></div><div class="card chaser">'+(S.chaserImg?'<div class="dav">'+pic(S.chaserImg,'chaser')+'</div>':'')+'<div class="lbl">THE CHASER</div><div class="nm">'+esc(S.chaser)+'</div></div>'+
@@ -672,7 +680,7 @@ function audShell(){
   for(var i=0;i<12;i++){pet+='<i style="--x:'+((i*83+7)%96)+'%;--s:'+(0.9+(i%4)*0.25).toFixed(2)+'cqw;--t:'+(13+(i*5)%9)+'s;--d:-'+((i*3.7)%14).toFixed(1)+'s"></i>'}
   return '<div class="aud-wrap"><div class="frame"><div class="petals">'+pet+'</div><div class="fr-in"><div class="fr-top"><div class="fr-logo">ANIME <span>CHASE</span></div><div class="fr-tag" id="a-tag"></div></div>'+
   '<div class="fr-stage" id="a-stage"></div><div id="a-bottom"></div></div>'+
-  '<div class="fr-ctl"><button class="ghost" data-a="snd">'+sndLabel()+'</button><button class="ghost" data-a="fs">Fullscreen</button><button class="ghost" data-a="menu">Menu</button></div></div><div id="a-vote"></div></div>';
+  '<div class="fr-ctl"><button class="ghost" data-a="snd">'+sndLabel()+'</button><button class="ghost" data-a="fs">Fullscreen</button>'+(link==='audience'?'<button class="ghost" data-a="menu">Menu</button>':'')+'</div></div><div id="a-vote"></div></div>';
 }
 function renderAudience(){
   if(!document.getElementById('a-stage')){app.innerHTML=audShell();lastPhase=null;lastLabel=null;prevKeys={};lastPct=0}
@@ -703,7 +711,7 @@ function hTable(){
     return '<div class="prow">'+picCell('p'+i,p.img,p.n)+'<input data-f="name" data-i="'+i+'" value="'+esc(p.n)+'" aria-label="Name '+(i+1)+'">'+
     '<input type="number" step="100" data-f="cb" data-i="'+i+'" value="'+(p.cb||0)+'" aria-label="Cash builder money '+(i+1)+'">'+
     '<input type="number" step="100" data-f="money" data-i="'+i+'" value="'+(p.played?p.m:'')+'" placeholder="Not played" aria-label="Brought back '+(i+1)+'">'+
-    '<input data-f="genre" data-i="'+i+'" value="'+esc(p.genre||'')+'" placeholder="Same as everyone" aria-label="Question topic for '+esc(p.n)+'">'+
+    alInput('p'+i,String(i),p.n)+
     '<label class="row hint"><input type="checkbox" data-f="out" data-i="'+i+'"'+(p.out?' checked':'')+'> Out</label>'+
     '<button class="btn" data-a="cashStart" data-i="'+i+'">Cash builder</button>'+
     '<button class="btn" data-a="boardStart" data-i="'+i+'"'+(p.out?' disabled':'')+'>Head-to-head</button></div>';
@@ -711,8 +719,8 @@ function hTable(){
   var fund=prizeFund();
   return '<div class="host">'+htop('Contestant table')+
   '<section class="panel"><h2>Contestants</h2><div class="hint">Cash builder money sets the head-to-head offers for each contestant. Brought back is what they won in their head-to-head, and only that counts towards the prize fund (a minus takes money away). Clear Brought back to mark someone as not played yet.</div>'+
-  '<div class="prow phead" aria-hidden="true"><span></span><span>Name</span><span>Cash builder</span><span>Brought back</span><span>Topic</span><span></span><span></span><span></span></div>'+rows+
-  '<div class="row">'+picCell('chaser',S.chaserImg,S.chaser)+'<label class="row">Chaser <input data-f="chaser" value="'+esc(S.chaser)+'"></label><span class="status">Prize fund '+money(fund)+'</span>'+
+  '<div class="prow phead" aria-hidden="true"><span></span><span>Name</span><span>Cash builder</span><span>Brought back</span><span>AniList</span><span></span><span></span><span></span></div>'+rows+
+  '<div class="row">'+picCell('chaser',S.chaserImg,S.chaser)+'<label class="row">Chaser <input data-f="chaser" value="'+esc(S.chaser)+'"></label><label class="row">AniList '+alInput('chaser','chaser',S.chaser)+'</label><span class="status">Prize fund '+money(fund)+'</span>'+
   '<button class="btn gold" data-a="finalStart"'+(activeCount()<1?' disabled':'')+'>Start final chase</button></div></section>'+
   linksPanel()+'<section class="panel"><h2>Settings</h2><div class="row">'+
   '<label class="row">Currency <input style="width:4em" data-f="cur" value="'+esc(S.cfg.cur)+'"></label>'+
@@ -731,7 +739,7 @@ function qCard(kind){
   if(nx)return '<div class="row"><span class="hint">'+n+' questions ready</span><span class="status">NEXT</span></div>'+
     '<div class="qtext">'+esc(nx.q)+'</div><div class="atext">'+esc(nx.a)+'</div>'+(nx.note?'<div class="hint">Check: '+esc(nx.note)+'</div>':'');
   var can=!!q&&(kind==='cash'?!o.rev:!(o.rev||o.push));
-  return '<div class="row"><span class="hint">'+n+' questions ready</span><button class="btn" data-a="qSkip" data-k="'+kind+'"'+(can?'':' disabled')+'>Skip question</button></div>'+
+  return '<div class="row">'+alSourceLine(kind)+'<span class="hint">'+n+' ready</span><button class="btn" data-a="qSkip" data-k="'+kind+'"'+(can?'':' disabled')+'>Skip question</button></div>'+
   '<div class="qtext">'+(q?esc(q.q):'No questions ready')+'</div><div class="atext">'+(q?esc(q.a):'')+'</div>'+(q&&q.note?'<div class="hint">Check: '+esc(q.note)+'</div>':'');
 }
 function hCash(){
@@ -766,7 +774,7 @@ function hBoard(){
   '<div class="row"><button class="btn'+(b.start==='hi'?' on':'')+'" data-a="offer" data-v="hi"'+(b.started?' disabled':'')+'>Higher offer</button>'+
   '<button class="btn'+(b.start==='mid'?' on':'')+'" data-a="offer" data-v="mid"'+(b.started?' disabled':'')+'>Cash builder offer</button>'+
   '<button class="btn'+(b.start==='lo'?' on':'')+'" data-a="offer" data-v="lo"'+(b.started?' disabled':'')+'>Lower offer</button></div>'+
-  '<div class="row"><h3>QUESTION</h3><span class="hint">'+((S.acount&&S.acount.board)||0)+' ready</span><button class="btn" data-a="qSkip" data-k="board"'+(q&&!b.rev.p?'':' disabled')+'>Skip question</button></div>'+
+  '<div class="row"><h3>QUESTION</h3>'+alSourceLine('board')+'<span class="hint">'+((S.acount&&S.acount.board)||0)+' ready</span><button class="btn" data-a="qSkip" data-k="board"'+(q&&!b.rev.p?'':' disabled')+'>Skip question</button></div>'+
   '<div class="qtext">'+(q?esc(q.q):'No questions ready')+'</div>'+chs+(q&&q.note?'<div class="hint">Check: '+esc(q.note)+'</div>':'')+
   '<div class="row"><button class="btn pri" data-a="bq"'+(canQ&&!b.shown.q?'':' disabled')+'>Reveal question</button><button class="btn pri" data-a="bc"'+(b.shown.q&&!b.shown.c?'':' disabled')+'>Reveal choices</button></div>'+
   picks('Player','p')+picks('Chaser','c')+cdStatus(b)+(b.shown.c?'<div class="hint">Predictions'+(b.pred?' (shown)':'')+': '+((b.votes&&b.votes.n)||0)+' in · '+[0,1,2].map(function(i){return L[i]+' '+((b.votes&&b.votes.tally&&b.votes.tally[i])||0)}).join(' · ')+'</div>':'')+
@@ -1074,24 +1082,48 @@ function qAddBox(k,label,taId,g){
 }
 function qPanel(){
   var g=S.gen||{},bl=g.bankLeft||{qa:0,board:0};
-  var st='<div class="hint">'+(g.ai?'The question generator is on ('+esc(g.provider||'')+'): brand new questions are written automatically while you play, on any topic. Questions are never repeated.':'Questions come from the built-in hard set and are never repeated. Topics pick matching built-in questions by name (for example Naruto, Ghibli). For brand new questions on any topic, add a GEMINI_API_KEY setting (free) or an ANTHROPIC_API_KEY setting on your server (see the README).')+'</div>'+
-    '<div class="row"><span class="status">Built-in left: '+bl.qa+' quick-fire, '+bl.board+' head-to-head</span>'+(g.ai?'<span class="status">'+(g.working?'Writing new questions\u2026':'Generator ready')+'</span>':'')+'</div>'+
+  var st='<div class="hint">Questions are never repeated. Add each person\'s AniList username on the contestant table and their rounds use questions made from the anime on their list: the cash builder uses the player\'s list, the head-to-head mixes the player\'s and the chaser\'s, the final chase mixes the remaining contestants\' lists in the player round and uses the chaser\'s in the chaser round. Anyone without an AniList gets the general questions below.</div>'+
+    alPanel()+
+    '<div class="row"><span class="status">Built-in left: '+bl.qa+' quick-fire, '+bl.board+' head-to-head</span>'+(g.ai?'<span class="status">Generator: '+esc(g.provider||'')+(g.working?', writing\u2026':'')+'</span>':'')+'</div>'+
     (g.err?'<div class="hint neg">'+esc(g.err)+'</div>':'')+(g.warn?'<div class="hint neg">'+esc(g.warn)+'</div>':'');
-  var topic='<div class="row"><label class="row">Topic for everyone <input data-f="topic" value="'+esc(S.cfg.topic||'')+'" style="min-width:16em" placeholder="anime and manga"></label>'+
-    '<button class="btn" data-a="qGen"'+(g.ai&&!g.working?'':' disabled')+'>Write more now</button><button class="btn" data-a="qHistory">Allow used questions again</button></div>'+
-    '<div class="hint">Separate several topics with commas. To give one contestant their own topic, fill in Topic on the contestant table. Their cash builder and head-to-head then use it. The final chase uses the topic for everyone.</div>';
+  var topic=(g.ai?'<div class="row"><label class="row">Topic for general questions <input data-f="topic" value="'+esc(S.cfg.topic||'')+'" style="min-width:16em" placeholder="anime and manga"></label><button class="btn" data-a="qGen"'+(g.working?' disabled':'')+'>Write more now</button></div>':'')+
+    '<div class="row"><button class="btn" data-a="qHistory">Allow used questions again</button></div>';
   var lists=[['cash','Cash builder'],['board','Head-to-head'],['final','Final chase']].map(function(kd){
     var k=kd[0],items=(S.queue&&S.queue[k])||[];
     return '<div class="qlist"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+((S.counts&&S.counts[k])||0)+' ready, next '+items.length+' shown</span></h3>'+(qRows(k,items,S.phase===k&&!(S.genres||[]).some(function(x){return x.i===S.sel}))||'<div class="hint">None ready.</div>')+qAddBox(k,kd[1].toLowerCase(),'qa-'+k)+'</div>';
   }).join('');
-  var per=(S.genres||[]).map(function(gr){
-    var nm=(S.players[gr.i]||{}).n||'';
-    return '<div class="qgenre"><h3>'+esc(nm).toUpperCase()+' \u00b7 TOPIC: '+esc(gr.topic)+'</h3>'+[['cash','Cash builder'],['board','Head-to-head']].map(function(kd){
-      var k=kd[0],items=gr.queue[k]||[];
-      return '<div class="qlist"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+gr.count[k]+' ready, next '+items.length+' shown</span></h3>'+(qRows(k,items,S.phase===k&&S.sel===gr.i)||'<div class="hint">None ready.</div>')+qAddBox(k,kd[1].toLowerCase()+' ('+nm+')','qa-'+k+'-p'+gr.i,gr.g)+'</div>';
-    }).join('')+'</div>';
-  }).join('');
+  var per='';
   return '<section class="panel"><h2>Questions</h2>'+st+topic+lists+per+'</section>';
+}
+
+/* ---------- host: AniList ---------- */
+function alInput(slot,idx,name){
+  var a=(S.al&&S.al[slot])||{};
+  var cls=a.status==='ok'?'al ok':a.status==='error'?'al bad':a.status==='loading'?'al busy':'al';
+  return '<input class="'+cls+'" data-f="al" data-i="'+idx+'" value="'+esc(a.user||'')+'" placeholder="AniList username" aria-label="AniList username for '+esc(name)+'" title="'+esc(alStatusText(a))+'">';
+}
+function alStatusText(a){
+  if(!a||!a.user)return 'No AniList: general questions';
+  if(a.status==='loading')return 'Loading '+a.user+'\u2026';
+  if(a.status==='error')return a.err||'Could not load';
+  if(a.status==='ok')return a.count+' anime loaded'+(a.detail<a.detailOf?', loading characters and staff '+a.detail+'/'+a.detailOf:'')+(a.err?' ('+a.err+')':'');
+  return '';
+}
+function alPanel(){
+  var slots=S.players.map(function(p,i){return ['p'+i,p.n]}).concat([['chaser',S.chaser]]);
+  var rows=slots.map(function(x){
+    var a=(S.al&&S.al[x[0]])||{};
+    if(!a.user)return '';
+    var cls=a.status==='error'?' neg':'';
+    return '<div class="alrow"><b>'+esc(x[1])+'</b><span class="hint">'+esc(a.user)+'</span><span class="hint'+cls+'">'+esc(alStatusText(a))+'</span><button class="btn" data-a="alReload" data-v="'+x[0]+'"'+(a.status==='loading'?' disabled':'')+'>Reload</button></div>';
+  }).join('');
+  return rows?'<div class="alpanel"><h3>ANILIST</h3>'+rows+'</div>':'';
+}
+function alSourceLine(kind){
+  var src=(S.alSrc&&S.alSrc[kind])||[];
+  if(!src.length)return '<span class="hint">General questions</span>';
+  var names=src.map(function(k){return k==='chaser'?S.chaser:(S.players[+k.slice(1)]||{}).n});
+  return '<span class="hint">From the AniList of '+esc(names.join(', '))+'</span>';
 }
 
 /* keep the host's cursor and open sections when the console redraws */
