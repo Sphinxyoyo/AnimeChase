@@ -471,6 +471,8 @@ input.al.busy{border-color:var(--gold)}
 .ownp{border:1px solid var(--line);border-radius:10px;padding:12px;margin:4px 0 14px;display:flex;flex-direction:column;gap:10px}
 .ownh{margin:0}
 .ownk h3{margin:6px 0}
+.ownhead{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.owntools{display:flex;gap:6px;flex-wrap:wrap}
 .qadd2{display:flex;gap:8px;align-items:flex-start;margin-top:6px}
 .qadd2 textarea{flex:1;min-width:0;min-height:3.6em;resize:vertical}
 .ownq{margin-top:14px;border:1px solid var(--line);border-radius:10px;padding:8px 12px}
@@ -556,11 +558,6 @@ function qpanel(b){
     else if(b.mine!=null)st='<div class="ansst">LOCKED IN: '+L[b.mine]+'</div>';
     else st='<div class="ansst go">TAP YOUR ANSWER</div>';
   }
-  var cd='';
-  if(b.cd&&b.cd.running){
-    var mineCd=b.cd.who===side;
-    cd='<div class="cdbar'+(mineCd?' me':'')+'">'+(mineCd?'ANSWER NOW':(b.cd.who==='c'?esc(S.chaser).toUpperCase():'THE PLAYER')+' HAS')+' <b class="js-cd">'+Math.ceil(b.cd.left)+'</b>'+(mineCd?'':' SECONDS')+'</div>';
-  }
   var na='';
   if(b.rev.p&&to.p)na+='<div class="lbl">THE PLAYER DID NOT ANSWER IN TIME</div>';
   if(b.rev.c&&to.c)na+='<div class="lbl">'+esc(S.chaser).toUpperCase()+' DID NOT ANSWER IN TIME</div>';
@@ -569,7 +566,7 @@ function qpanel(b){
   if(b.result==='caught')banner='<div class="banner bad">CAUGHT!</div>';
   var qt=(q&&b.shown.q)?esc(q.q):'<span class="dim">Get ready…</span>';
   var off=(b.crow<0&&!b.result)?'<div class="lbl off">'+esc(S.chaser).toUpperCase()+' IS OFF THE BOARD. ONE CORRECT ANSWER TO ENTER.</div>':'';
-  return '<div class="qa">'+off+'<div class="qbox">'+qt+'</div>'+cd+ch+st+na+banner+'</div>';
+  return '<div class="qa">'+off+'<div class="qbox">'+qt+'</div>'+ch+st+na+banner+'</div>';
 }
 function dBoard(){var b=S.board;return '<section class="board">'+ladder(b)+qpanel(b)+'</section>'}
 function dFinal(){
@@ -1122,7 +1119,7 @@ function aiRow(){
   return '<div class="airow"><b>AI question writing</b><button class="btn aibtn'+(g.on?' on':'')+'" data-a="aiToggle" aria-pressed="'+(g.on?'true':'false')+'">'+(g.on?'On':'Off')+'</button>'+
     '<span class="hint">'+(g.on?'Gemini or Groq write new general and story questions while you play.':'Nothing new is written and AI-written questions are held back'+(g.held?' ('+g.held+' kept for later)':'')+'. Questions you add, list questions and the built-in set are still used.')+'</span></div>';
 }
-var ownErr={};
+var ownErr={}, armClear='';
 /* on the round screens: add your own question for this round without leaving it */
 function ownQuick(k){
   var items=(S.own&&S.own[k])||[],label={cash:'cash builder',board:'head-to-head',final:'final chase'}[k];
@@ -1136,7 +1133,12 @@ function ownPanel(){
   var rows=[['cash','Cash builder'],['board','Head-to-head'],['final','Final chase']].map(function(kd){
     var k=kd[0],items=own[k]||[],cur=S.cur&&S.cur[k];
     var locked=S.phase===k&&cur&&items.length&&items[0].id===cur.id;
-    return '<div class="ownk"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+(items.length?items.length+' waiting, asked next':'none waiting')+'</span></h3>'+
+    var movable=items.length-(locked?1:0);
+    var tools='<div class="owntools">'+
+      '<button class="btn" data-a="ownShuffle" data-k="'+k+'"'+(movable<2?' disabled':'')+' aria-label="Shuffle the order of your own '+kd[1].toLowerCase()+' questions">Shuffle</button>'+
+      (armClear===k?'<button class="btn bad" data-a="ownClear" data-k="'+k+'">Tap again to clear '+movable+'</button><button class="btn" data-a="clearCancel">Cancel</button>'
+        :'<button class="btn" data-a="clearArm" data-k="'+k+'"'+(movable<1?' disabled':'')+' aria-label="Clear all your own '+kd[1].toLowerCase()+' questions">Clear all</button>')+'</div>';
+    return '<div class="ownk"><div class="ownhead"><h3>'+kd[1].toUpperCase()+' <span class="hint">'+(items.length?items.length+' waiting, asked next':'none waiting')+'</span></h3>'+tools+'</div>'+
       qRows(k,items,locked)+qAddBox(k,kd[1].toLowerCase(),'qa-'+k)+(ownErr[k]?'<div class="hint neg" role="alert">'+esc(ownErr[k])+'</div>':'')+'</div>';
   }).join('');
   return '<div class="ownp"><h3 class="ownh">YOUR OWN QUESTIONS</h3><div class="hint">Type one per line and press Add. They are asked next in that kind of round, for any player, before AI, list or built-in questions. If you add one while a question is on screen, it comes right after it. Unused ones wait for the next round. You can edit or remove them below.</div>'+rows+'</div>';
@@ -1383,6 +1385,9 @@ app.addEventListener('click',function(e){
       ownErr[k]='';act('qAdd',{k:k,text:ta.value});drafts[el.dataset.ta.slice(3)]='';ta.value='';return}
     if(a==='reset1'){armReset=true;render();return}
     if(a==='invArm'){armInv=el.dataset.v;render();return}
+    if(a==='clearArm'){armClear=el.dataset.k;render();return}
+    if(a==='clearCancel'){armClear='';render();return}
+    if(a==='ownClear')armClear='';
     if(a==='invCancel'){armInv='';render();return}
     if(a==='invite'||a==='uninvite')armInv='';
     if(a==='reset2'){if(armReset){armReset=false;act('reset',{})}return}

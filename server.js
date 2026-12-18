@@ -1409,6 +1409,17 @@ function act(a, d) {
     case 'qEdit': return editQ(d);
     case 'qDel': return delQ(String(d.k), String(d.v));
     case 'qAdd': return addQ(String(d.k), d.text);
+    case 'ownClear': case 'ownShuffle': {
+      const k = String(d.k);
+      if (!KINDS.includes(k)) return false;
+      const l = S.own[k], cur = curQ(k);
+      const onScreen = l.length && l[0] === cur ? l.shift() : null;   /* the question being asked stays */
+      if (!l.length) { if (onScreen) l.unshift(onScreen); return false; }
+      if (a === 'ownClear') { l.forEach(x => unSeen(x.q)); l.length = 0; }
+      else shuffle(l);
+      if (onScreen) l.unshift(onScreen);
+      return true;
+    }
     case 'aiToggle': return setAI(!(S.cfg.ai !== false));
     case 'qGen': for (const k of KINDS) generate(k, true); return true;
     case 'qHistory': rebuildSeen(true); S.gen.warn = ''; refillAll(); return true;
